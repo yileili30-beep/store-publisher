@@ -110,8 +110,11 @@ class VivoAdapter(StoreAdapter):
             payload = resp.json()
         except Exception:
             raise StoreError(f"vivo 非JSON: {resp.text[:300]}")
-        if payload.get("code") != 0:
-            raise StoreError(f"vivo {method}: {payload.get('msg', payload)}")
+        # 同上传接口：业务拒绝（subCode 非空非零，如 12010）也返回 code=0，一并拦截；
+        # 注意正常响应也带 subCode="0"（字符串零），须排除
+        sub = payload.get("subCode")
+        if payload.get("code") != 0 or (sub not in (None, "", "0")):
+            raise StoreError(f"vivo {method}: code={payload.get('code')} subCode={sub} {payload.get('msg', payload)}")
         return payload
 
     def publish(self, release: Release, dry_run: bool = False) -> SubmitResult:
@@ -225,8 +228,13 @@ class VivoAdapter(StoreAdapter):
             payload = resp.json()
         except Exception:
             raise StoreError(f"vivo 上传错误(非JSON): {resp.text[:300]}")
-        if payload.get("code") != 0:
-            raise StoreError(f"vivo APK 上传失败: {payload.get('msg', payload)}")
+        # vivo 坑：业务拒绝（如「应用正在审核中」subCode=12010）也返回 code=0，
+        # 仅靠 subCode/msg 表达失败且 data 为空——须检查 subCode（排除正常态 "0"），否则拒绝被当成功
+        sub = payload.get("subCode")
+        if payload.get("code") != 0 or (sub not in (None, "", "0")):
+            raise StoreError(
+                f"vivo APK 上传失败: code={payload.get('code')} subCode={sub} {payload.get('msg', payload)}"
+            )
         return payload.get("data", {})
 
     def query_status(self, package_name: str) -> StoreStatus:
