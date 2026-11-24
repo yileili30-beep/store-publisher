@@ -107,13 +107,15 @@
 
 - ⚠️ **唯一非 `apps.<pkg>` 内嵌结构**：user_id/access_secret 是账号级**顶层字段**（全 App 共用一份）；包名→app_id 映射在 `qq.apps`，**值为纯字符串**（非对象，qq.py:61 `apps.get(pkg) or credentials.get("app_id")`）
 - qq 的 app_id **不在页面收集**：来自 `family/apps.py → env_bridge`（示例应用=1234567890）
-- **前置子步骤（2026-11-24 用户实操细化+截图，两图甄别已定）**：
-  1. **主账号**登录腾讯应用开放平台 → 右上角**头像悬停菜单** →「**账户管理**」→ API发布接口 → 申请开通（仅主账号可调，qq.py 适配器注释原文）→ 得 access_secret（32 hex）
-  2. 同一头像菜单记「**UserID**」（长数字）→ 即 YYB_USER_ID
-     📷 ![应用宝头像菜单 UserID/OpenID](../tools/guide-images/qq-02-userid-menu.png)
+- **前置子步骤（2026-11-24 用户实操细化+三图齐备）**：
+  1. **主账号**登录腾讯应用开放平台 → 右上角**头像悬停菜单** →「**账户管理**」→ 左侧菜单「**API发布接口**」→ 页面「API接口申请」下方复制 **access_secret**（32 hex，页面字段名就叫 access_secret）
+     📷 ![应用宝API发布接口 access_secret](../tools/guide-images/qq-03-api-publish-secret.png)
+     （头像菜单入口：📷 ![应用宝头像菜单 UserID/账户管理](../tools/guide-images/qq-02-userid-menu.png)）
+  2. 同一头像菜单点「UserID」旁**复制**按钮 → 即 YYB_USER_ID（长数字）
   3. 应用详情「**首页**」tab 顶部记「**App ID**」（纯数字）→ 注册表展示项（**不进 .env**）
      📷 ![应用宝首页 App ID](../tools/guide-images/qq-01-app-id.png)
-- **两图甄别结论**：`qq-01` = 应用首页顶部 **App ID/App Key/包名**条（App ID=1234567890，注册表用）；`qq-02` = **头像菜单** OpenID/UserID/账户管理（UserID=7385895387734548480 进 .env；OpenID 备用不收集）
+- **账号级官方实锤**（qq-03 页面「优势」文案原文）：「只需申请一次，账号下所有应用都具备调用接口权限」——主账号申请一次全家族 App 共用
+- **三图分工**：`qq-01`=应用首页 **App ID** 条（1234567890，注册表用）；`qq-02`=**头像菜单**（UserID 复制 + 账户管理入口）；`qq-03`=**API发布接口页**（access_secret 所在，页面正式称呼「API接口申请/API传包能力」）
 - 教训框：⚠️ App ID（纯数字，应用条目）≠ OpenID（32 位大写 hex，头像菜单）≠ App Key（SDK 用）≠ UserID（账号 ID，进 .env）——四个概念实弹混淆过，页面四个展示位分列
 
 ## 三、导出 .env 结构契约
