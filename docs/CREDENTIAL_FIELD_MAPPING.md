@@ -24,11 +24,14 @@
 | `huawei_client_id` | `HUAWEI_CLIENT_ID` | `huawei.apps.<pkg>.client_id` | huawei.py | `^\d{19}$` |
 | `huawei_client_secret` | `HUAWEI_CLIENT_SECRET` | `huawei.apps.<pkg>.client_secret` | huawei.py | `^[0-9a-fA-F]{64}$` |
 
-- **前置子步骤（有顺序）**：
+- **前置子步骤（有顺序，2026-11-24 用户实操细化+截图）**：
   1. 前提：应用已在 AGC 控制台创建（家族已建，跳过）——展示「本 App app_id=123456789（注册表注入）」
-  2. AGC → 用户与访问 → **API 凭证** → 新建 **API 客户端（project_client_id 类型）**
-  3. 复制 19 位 client_id + 64 位 secret
-- **教训框（必勾选）**：⚠️ 「常规」页的 OAuth2.0 client_id = App ID 本身，调发布 API 必 403（实弹：旧凭证 1234567… 即此坑）
+  2. 进入 HarmonyOS 开发者中心 → 顶部「**开发者管理**」→ 左侧栏「**凭证**」（ID、证书和 Profile 组下）→ 顶部切「**开发者级凭证**」tab → 找到页面下方「**API客户端凭证**」区块（⚠️ 不是上方的「服务账号凭证」）→ 点「创建」
+     📷 ![华为凭证页](../tools/guide-images/huawei-01-credentials-page.png)
+  3. 表单：凭证名称自定义（如 `demoapp-ci`）；**角色勾选「管理员」** → 确认
+     📷 ![创建API客户端凭证](../tools/guide-images/huawei-02-create-api-client.png)
+  4. 回列表复制「**凭证ID**」（=client_id，19 位数字）和「**密钥**」（=client_secret，64 hex）——后台列名就叫凭证ID/密钥
+- **教训框（必勾选）**：⚠️ 「常规」页的 OAuth2.0 client_id = App ID 本身，调发布 API 必 403（实弹：旧凭证 1234567… 即此坑）；上游文档称此类型为 project_client_id，后台页面实际称呼「API客户端凭证」（开发者级凭证 tab 下）
 - **多 App 口径**：凭证是开发者账号级，全家族共用一对；每个 App 在 `huawei.apps` 下一条（app_id 不同）
 - **鸿蒙预留（本页不实现，记录口径）**：Harmony 条目须 `"app_kind": "harmony"` + 独立 client_id/secret（CREDENTIALS_GUIDE 原文）
 
@@ -39,8 +42,11 @@
 | `honor_client_id` | `HONOR_CLIENT_ID` | `honor.apps.<pkg>.client_id` | honor.py:72 | `^[0-9a-f]{32}$` |
 | `honor_client_secret` | `HONOR_CLIENT_SECRET` | `honor.apps.<pkg>.client_secret` | honor.py:73 | `^[0-9a-f]{32}$` |
 
-- **前置子步骤**：管理中心 → 开放能力 → 凭证 → 申请「API 密钥」→ 记录 client_id + 密钥（两值均 32 位小写 hex）
-- 教训框：文档站已迁 developer.honor.com（旧 hihonor 域名 301）
+- **前置子步骤（2026-11-24 用户实操细化+截图）**：
+  1. HONOR Developers 管理中心 → 左侧「**开放能力**」→「**凭证**」→「**API密钥**」tab
+  2. 点右上「**申请凭证**」→ 生成后复制 Client_id 与密钥（⚠️ 后台称呼就是「Client_id」「密钥」，列表「密钥」列有复制按钮）
+     📷 ![荣耀申请凭证](../tools/guide-images/honor-01-apply-credential.png)
+- 教训框：文档站已迁 developer.honor.com（旧 hihonor 域名 301）；两值均 32 位小写 hex
 
 ### 3. 小米（xiaomi）
 
@@ -51,11 +57,15 @@
 | `xiaomi_public_key_path` | `XIAOMI_PUBLIC_CER` | `xiaomi.apps.<pkg>.public_key` | xiaomi.py:76→`_cert_path` | 本地路径存在性提示（页面不校验文件系统） |
 
 - ⚠️ **三处 KEY 名 ≠ JSON 字段名**（本店是映射陷阱高发区）：`XIAOMI_USERNAME→email`、`XIAOMI_PRIVATE_KEY→password`、`XIAOMI_PUBLIC_CER→public_key`
-- **前置子步骤**：
-  1. 管理中心申请开通「自动发布接口」（分配密钥对）
-  2. 下载 X509 公钥证书 .cer → 建议存放 `~/.store-publisher/xiaomi-dev.api.public.cer`（现值）
-  3. 记录账号邮箱 + 私钥串（48 位小写字母数字；语义=SIG 加密的 password，CREDENTIALS_GUIDE：「账号密码或私钥」）
-- 教训框：公钥 cer 是小米侧 RSA 公钥（公开材料），但按 `*.cer` gitignore 惯例存仓外
+- **前置子步骤（2026-11-24 用户实操细化+截图）**：
+  1. 管理中心 →「**自动发布接口**」页（应用服务组下）
+  2. 「**获取公钥**」区：点下载按钮保存 X509 证书 → 建议存放 `~/.store-publisher/xiaomi-dev.api.public.cer`（现值）
+  3. 「**获取私钥**」区：复制私钥串（48 位小写字母数字；语义=SIG 加密的 password；规则页注释：未获取私钥时接口 password=登录密码，已获取后=私钥字符串）
+     📷 ![小米自动发布接口页](../tools/guide-images/xiaomi-01-auto-publish-keys.png)
+  4. 记录小米账号邮箱（=XIAOMI_USERNAME）
+- ⚠️ **危险按钮警示**：「重置私钥」**不要点**——重置后旧私钥立即失效、以最新为准（影响已配置链路），页面红框标注
+- **页面收集交互（cer 字段特例）**：非纯文本框——文件选择器选 .cer 文件 → 页面读取内容校验 PEM 头（`-----BEGIN CERTIFICATE-----`）→ ✅ 后填保存路径（默认建议值预填）
+- 教训框：公钥 cer 是小米侧 RSA 公钥（公开材料），按 `*.cer` gitignore 惯例存仓外
 
 ### 4. OPPO（oppo）
 
@@ -64,11 +74,14 @@
 | `oppo_client_id` | `OPPO_CLIENT_ID` | `oppo.apps.<pkg>.client_id` | oppo.py:31 | `^\d{19}$` |
 | `oppo_client_secret` | `OPPO_CLIENT_SECRET` | `oppo.apps.<pkg>.client_secret` | oppo.py:32 | `^[0-9a-fA-F]{64}$` |
 
-- **前置子步骤（有顺序）**：
-  1. 管理中心 → 我的API → **创建服务端应用**
-  2. 详情页复制 19 位 client_id + secret
+- **前置子步骤（2026-11-24 用户实操细化+截图）**：
+  1. oppo 开放平台 →「**管理中心首页**」→「**应用分发**」tab → 「API接入」区块 →「**我的API**」卡片点入
+     📷 ![OPPO我的API入口](../tools/guide-images/oppo-01-my-api-entry.png)
+  2. 面包屑「API服务 → 服务端应用 → **<产品下拉>**」→ 弹窗内切「**服务端应用**」tab → 列表直接复制 **client_id / client_secret**（本市场后台称呼就叫这两个名字）；没有则点左下「**新建应用+**」
+     📷 ![OPPO服务端应用弹窗](../tools/guide-images/oppo-02-server-app-dialog.png)
+- ⚠️ **归属认知（2026-11-24 修正）**：服务端应用**挂在具体产品（App）下创建**（截图面包屑显示产品下拉）——凭证疑似**应用级**而非账号级；现存两对（1234…/1234…）可能分别属示例应用/示例应用，**归属待确认**（实测两对查示例应用包名均 errno=0，可能因"客户端应用"关联列同时勾了两个 App）
 - 教训框：⚠️ 8 位数字（如 12345678）是应用 app_id 不是凭证——官方报错原文「Client Id应该包含19个字符」；个人开发者无创建入口时需企业主体
-- 备用对（OPPO_CLIENT_ID_BACKUP 等）**不收集**——账号级一对即够，多对反增泄露面
+- ~~备用对建议吊销~~（旧说法作废）：两对均不可吊销，归属确认后再定页面表单是否按 App 分列
 
 ### 5. vivo（vivo）
 
@@ -77,7 +90,11 @@
 | `vivo_access_key` | `VIVO_ACCESS_KEY` | `vivo.apps.<pkg>.access_key` | vivo.py:43,50-54 | `^[a-z0-9]{12,40}$` |
 | `vivo_access_secret` | `VIVO_ACCESS_SECRET` | `vivo.apps.<pkg>.access_secret` | vivo.py:44 | `^[a-z0-9]{32}$` |
 
-- **前置子步骤**：dev.vivo.com.cn → 账号管理 → API管理 → 立即开通 → 记录 access_key + access_secret
+- **前置子步骤（2026-11-24 用户实操细化+截图）**：
+  1. vivo 开放平台 → 右上「**管理中心**」→ 左侧「**账号管理**」→「**api管理**」
+  2. 开通后页面直接显示「您已获得api接口能力」→ 复制 **access_key / access_secret**
+     📷 ![vivo api管理页](../tools/guide-images/vivo-01-api-management.png)
+- ⚠️ **危险按钮警示**：「更新」= 重置凭证，点击后旧 key/secret 立即失效——已配置链路会断，不要随手点
 - 教训框：⚠️ vivo 官方 MCP 的 Bearer token 与 REST access_key/secret 是**两套凭证**，互不通用（实弹：MCP token 查询通、REST 需另行开通）
 - 展示不收集：MCP 侧示例应用 objectId=123456（family/apps.py 之 stores.vivo.object_id，供 MCP 查询用）
 
@@ -90,11 +107,14 @@
 
 - ⚠️ **唯一非 `apps.<pkg>` 内嵌结构**：user_id/access_secret 是账号级**顶层字段**（全 App 共用一份）；包名→app_id 映射在 `qq.apps`，**值为纯字符串**（非对象，qq.py:61 `apps.get(pkg) or credentials.get("app_id")`）
 - qq 的 app_id **不在页面收集**：来自 `family/apps.py → env_bridge`（示例应用=1234567890）
-- **前置子步骤（有顺序）**：
-  1. **主账号**登录管理中心 → 账户管理 → API发布接口 → 申请开通（仅主账号可调，qq.py 适配器注释原文）
-  2. 记录 user_id（长数字）+ access_secret（32 hex）
-  3. 应用首页 → 安卓应用管理 → 记录数字 app_id（展示项，注册表已存）
-- 教训框：⚠️ app_id（纯数字）≠ openid（32 位大写 hex）≠ app_key（SDK 用）——三个概念实弹混淆过
+- **前置子步骤（2026-11-24 用户实操细化+截图，两图甄别已定）**：
+  1. **主账号**登录腾讯应用开放平台 → 右上角**头像悬停菜单** →「**账户管理**」→ API发布接口 → 申请开通（仅主账号可调，qq.py 适配器注释原文）→ 得 access_secret（32 hex）
+  2. 同一头像菜单记「**UserID**」（长数字）→ 即 YYB_USER_ID
+     📷 ![应用宝头像菜单 UserID/OpenID](../tools/guide-images/qq-02-userid-menu.png)
+  3. 应用详情「**首页**」tab 顶部记「**App ID**」（纯数字）→ 注册表展示项（**不进 .env**）
+     📷 ![应用宝首页 App ID](../tools/guide-images/qq-01-app-id.png)
+- **两图甄别结论**：`qq-01` = 应用首页顶部 **App ID/App Key/包名**条（App ID=1234567890，注册表用）；`qq-02` = **头像菜单** OpenID/UserID/账户管理（UserID=7385895387734548480 进 .env；OpenID 备用不收集）
+- 教训框：⚠️ App ID（纯数字，应用条目）≠ OpenID（32 位大写 hex，头像菜单）≠ App Key（SDK 用）≠ UserID（账号 ID，进 .env）——四个概念实弹混淆过，页面四个展示位分列
 
 ## 三、导出 .env 结构契约
 
@@ -130,7 +150,7 @@ VIVO_ACCESS_SECRET=<32hex>
 | 项 | 位置 | 不收集原因 |
 |---|---|---|
 | YYB_OPENID / YYB_APP_KEY | .env 备用 | 非 API 链路材料（openid 混淆过、appkey 为 SDK 用） |
-| OPPO_CLIENT_ID_BACKUP / SECRET_BACKUP | .env 备用 | 账号级一对够用，建议后台吊销备用对 |
+| OPPO_CLIENT_ID_BACKUP / SECRET_BACKUP | .env 备用 | **归属待确认**（服务端应用按产品创建，两对可能各属示例应用/示例应用）——确认前页面不收集、不吊销 |
 | vivo MCP Bearer token | `~/.claude.json` | MCP 通道凭证，非本链路；到期 2027-01-19 另行维护 |
 | GITEE_ACCESS_TOKEN | .env | 仓库操作凭证，非商店发布链路 |
 | huawei/oppo/qq/vivo/honor 各 app_id/objectId | family/apps.py | 公开标识，注册表单源，页面只读展示 |

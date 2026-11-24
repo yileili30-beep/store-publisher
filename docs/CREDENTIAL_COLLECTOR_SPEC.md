@@ -30,8 +30,10 @@ tools/credential-collector.html（单文件）
 ## 三、单店四步规格
 
 ### ① 开通指引
-- 每店拆成**有顺序的子步骤**（1-3 个），每子步骤：官方入口链接按钮 + 一句操作描述
-- 子步骤清单按 CREDENTIAL_FIELD_MAPPING.md 各店「前置子步骤」节逐字实现
+- 每店拆成**有顺序的子步骤**（2-4 个），每子步骤：官方入口链接按钮 + 一句操作描述
+- **图片指导**：每子步骤可挂截图（字段 `img: "guide-images/xxx.png"`，相对页面路径；截已存于 `tools/guide-images/`，页面在 `tools/` 下故相对路径 `guide-images/`）。渲染：缩略图点击放大（纯 CSS/JS 弹层，无外部库）；图片随 tools/ 目录整体拷贝
+- 危险按钮警示统一样式（红色虚线框）：该店「重置/更新」类按钮警告（小米重置私钥/vivo 更新凭证——点击使旧凭证立即失效）
+- 子步骤清单按 CREDENTIAL_FIELD_MAPPING.md 各店「前置子步骤」节逐字实现（含 📷 图片引用一一对应）
 - 教训框（⚠️ 样式）：该店实弹教训原文（映射表各店教训行），常显不折叠
 
 ### ② 填写表单
@@ -40,6 +42,7 @@ tools/credential-collector.html（单文件）
 - 校验规则 = 映射表「格式校验」列正则；错误文案模板：「格式应为 XX（例：12345678…），你输入的是 YY 类型——<该店教训一句>」
 - placeholder 用脱敏假值（映射表样例截断），**禁止放任何真实凭证**
 - secret 类字段（映射表 secret=true 语义，即所有 *_SECRET/*_KEY/*_PASSWORD 值）input type=password + 显隐切换
+- **小米 cer 字段特例**（映射表 §二.3）：文件选择器（`<input type=file accept=".cer,.pem">`）→ JS 读文件内容校验 PEM 头（`-----BEGIN CERTIFICATE-----`）→ ✅ 后展示「保存路径」输入框（默认预填 `~/.store-publisher/xiaomi-dev.api.public.cer`）；页面不保存文件本体，只记录用户将放置的路径
 
 ### ③ 自检清单
 - 每店 2-4 条，内容=映射表教训框条目改写为问句（「我确认复制的是 API 凭证页的 19 位 client_id，不是常规页/应用详情页的 8 位 App ID」）
