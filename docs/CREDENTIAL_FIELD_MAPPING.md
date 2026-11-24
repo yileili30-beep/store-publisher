@@ -44,9 +44,9 @@
 
 - **前置子步骤（2026-11-24 用户实操细化+截图）**：
   1. HONOR Developers 管理中心 → 左侧「**开放能力**」→「**凭证**」→「**API密钥**」tab
-  2. 点右上「**申请凭证**」→ 生成后复制 Client_id 与密钥（⚠️ 后台称呼就是「Client_id」「密钥」，列表「密钥」列有复制按钮）
+  2. 点右上「**申请凭证**」→ **同一列表页 Client_id 与密钥两列并列显示**，分别复制（后台称呼就是「Client_id」「密钥」，均 32 位小写 hex）
      📷 ![荣耀申请凭证](../tools/guide-images/honor-01-apply-credential.png)
-- 教训框：文档站已迁 developer.honor.com（旧 hihonor 域名 301）；两值均 32 位小写 hex
+- 教训框：文档站已迁 developer.honor.com（旧 hihonor 域名 301）
 
 ### 3. 小米（xiaomi）
 
