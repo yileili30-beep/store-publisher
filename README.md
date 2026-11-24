@@ -3,6 +3,19 @@
 > 🍴 **本仓 fork 自 [junbin-lai/app-publish-hub](https://github.com/junbin-lai/app-publish-hub)（MIT）**，感谢原作者。
 > 本仓在其基础上做家族化定制：dist/ 产物自动发现、versionCode 全渠道守卫、应用宝双 ABI 槽位守卫、MCP server 薄壳（AI 可调）等。原版权与 LICENSE 保留。
 
+## 家族适配层（本仓新增，`family/` 包）
+
+```bash
+pip install -e .
+family sync-credentials          # ~/.store-publisher/.env → config/credentials.json（600 权限）
+family status --app demoapp   # 聚合六店线上版本/审核中状态（只读）
+family scan --dist <dir>         # 扫描产物目录：版本号/ABI/大小（yyb 双 ABI 识别）
+family guard --apk <path>        # versionCode 全渠道守卫：本地 code 必须 > 六店线上最大（提审前必过）
+```
+
+纪律：家族 App 注册表（`family/apps.py`）只放**公开标识**（包名/各店 appId）；
+六店凭证统一存仓外 `~/.store-publisher/.env`，由 `sync-credentials` 注入，任何密钥严禁入仓。
+
 
 [![GitHub stars](https://img.shields.io/github/stars/junbin-lai/app-publish-hub?style=social)](https://github.com/junbin-lai/app-publish-hub/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/junbin-lai/app-publish-hub?style=social)](https://github.com/junbin-lai/app-publish-hub/network)

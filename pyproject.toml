@@ -24,6 +24,7 @@ dev = ["pytest>=7"]
 
 [project.scripts]
 appstore = "app_store.cli:main"
+family = "family.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["app_store*"]
+include = ["app_store*", "family*"]
