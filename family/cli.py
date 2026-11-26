@@ -67,7 +67,8 @@ def cmd_guard(args) -> int:
     if args.apk and "yyb" not in Path(args.apk).name and kind == "dual-abi":
         print("  ⚠️ 提醒：双 ABI 包仅应用宝(yyb)渠道需要，其余渠道应为 arm64-only——确认没拿错包")
     creds = load_credentials(str(CREDENTIALS_PATH))
-    result = run_guard(creds, app["package"], code, args.stores)
+    result = run_guard(creds, app["package"], code, args.stores,
+                       allow_unverified=getattr(args, "allow_unverified", False))
     print(result["message"])
     for store, row in sorted(result["rows"].items()):
         tag = f"⚠️ {row['error']}" if "error" in row else f"线上={row['live_codes']} 审核中={row['reviewing']}"
@@ -240,10 +241,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_scan)
 
-    s = sub.add_parser("guard", help="versionCode 全渠道守卫（提审前必过）")
+    s = sub.add_parser("guard", help="versionCode 全渠道守卫（提审前必过；查询失败的店按不通过处理）")
     s.add_argument("--apk", required=True)
     s.add_argument("--app", default="demoapp")
     s.add_argument("--stores", nargs="*", default=None)
+    s.add_argument("--allow-unverified", action="store_true",
+                   help="人工豁免：查询失败的店不参与比对（输出留痕，慎用）")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_guard)
 

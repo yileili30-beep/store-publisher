@@ -50,20 +50,35 @@ def online_max_code(rows: Dict[str, dict]) -> int:
 
 
 def guard(credentials: Dict[str, Any], package: str, local_code: int,
-          stores: List[str] = None) -> Dict[str, Any]:
-    """返回 {ok, online_max, expected_min, rows, message}。"""
+          stores: List[str] = None, allow_unverified: bool = False) -> Dict[str, Any]:
+    """返回 {ok, online_max, expected_min, rows, unverified, message}。
+
+    fail-closed 口径（2026-11-26 修复）：查询失败的店不再静默跳过——
+    其线上版本未知，守卫按不通过处理，防止 online_max 被拉低错误放行。
+    人工确认后可 allow_unverified=True 豁免（CLI --allow-unverified，输出留痕）。
+    """
     rows = query_all(credentials, package, stores)
+    unverified = sorted(s for s, row in rows.items() if "error" in row)
     max_code = online_max_code(rows)
-    ok = local_code > max_code
+    code_ok = local_code > max_code
+    ok = code_ok and (not unverified or allow_unverified)
+    if not code_ok:
+        message = (f"❌ 拦截：本地 {local_code} ≤ 线上最大 {max_code}，"
+                   f"发版 code 至少 {max_code + 1}（全渠道最大+1 铁律）")
+    elif unverified and not allow_unverified:
+        message = (f"❌ 拦截：{', '.join(unverified)} 状态查询失败，线上最大版本无法确认——"
+                   f"守卫按不通过处理（fail-closed，防静默放行）。"
+                   f"修复查询后重试，或人工核实后加 --allow-unverified 豁免")
+    else:
+        message = f"✅ 通过：本地 {local_code} > 线上最大 {max_code}"
+        if unverified:
+            message += f"（⚠️ 人工豁免：{', '.join(unverified)} 查询失败未参与比对）"
     return {
         "ok": ok,
         "online_max": max_code,
         "expected_min": max_code + 1,
         "local_code": local_code,
+        "unverified": unverified,
         "rows": rows,
-        "message": (
-            f"✅ 通过：本地 {local_code} > 线上最大 {max_code}"
-            if ok else
-            f"❌ 拦截：本地 {local_code} ≤ 线上最大 {max_code}，发版 code 至少 {max_code + 1}（全渠道最大+1 铁律）"
-        ),
+        "message": message,
     }
