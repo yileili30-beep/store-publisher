@@ -21,8 +21,8 @@ FAMILY_APPS = {
             "oppo": {"app_id": "12345678"},
             "qq": {"app_id": "1234567890"},
             "vivo": {"object_id": "123456"},
-            # Apple ASC 数字 App ID（FB-008，待补——ASC 后台 App 页面 URL 中 id 后数字）
-            "apple": {"app_id": ""},
+            # Apple ASC 数字 App ID（FB-008，2026-11-26 实测）
+            "apple": {"app_id": "1234567890"},
         },
     },
     # 示例应用/示例应用/示例应用：接入时照 demoapp 结构补条目（P2）

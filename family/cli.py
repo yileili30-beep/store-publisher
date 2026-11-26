@@ -91,6 +91,7 @@ def cmd_doctor(args) -> int:
     except Exception as e:  # noqa: BLE001
         print(f"❌ 凭证未配置（先跑 family sync-credentials）：{e}")
         return 1
+    stores = SIX_STORES + (["apple"] if creds.get("apple") else [])   # FB-008：七店诊断
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     def diagnose(store: str):
@@ -117,8 +118,8 @@ def cmd_doctor(args) -> int:
             return store, {"status": status, "detail": msg[:160]}
 
     results = {}
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        futs = [ex.submit(diagnose, s) for s in SIX_STORES]
+    with ThreadPoolExecutor(max_workers=7) as ex:
+        futs = [ex.submit(diagnose, s) for s in stores]
         for fut in as_completed(futs):
             store, row = fut.result()
             results[store] = row
@@ -128,12 +129,12 @@ def cmd_doctor(args) -> int:
              "not_supported": "⚪ 暂不支持自动验证", "not_ready": "⚪ 凭证未配置"}
     print(f"【{app['name']}】{pkg} 凭证诊断（只读验证，零发布风险）：")
     ok = 0
-    for store in SIX_STORES:
+    for store in stores:
         row = results[store]
         label = LABEL.get(row["status"], row["status"])
         print(f"  {store:8s} {label}  {row['detail']}")
         ok += row["status"] == "verified"
-    print(f"\n结论：{ok}/{len(SIX_STORES)} 认证通过。格式符合≠凭证可用——本命令才是真实可用性验证。")
+    print(f"\n结论：{ok}/{len(stores)} 认证通过。格式符合≠凭证可用——本命令才是真实可用性验证。")
     if args.json:
         print(_json.dumps(results, ensure_ascii=False, indent=2))
     return 0 if ok == len(SIX_STORES) else 2
