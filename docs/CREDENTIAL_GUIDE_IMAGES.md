@@ -26,3 +26,4 @@
 2. 文档引用路径（本文档与 FIELD_MAPPING 位于 `docs/`）：`../tools/assets/credential-guide/<文件名>`
 3. 新增图片：截图打码 → 按命名规则落文件 → 本表加行 → FIELD_MAPPING 对应步骤挂 📷 → SPEC/TEST 涉及处同步
 4. 页面渲染要求：缩略图 + 点击放大（纯 CSS/JS）；**图片缺失/加载失败时该子步骤显示"图片暂缺：请参照文字步骤"提示，不阻塞流程**
+| APPLE-01 | Apple | S2 进入 ASC API 页 | `apple-01-integration-tab.png` | App Store Connect →「用户和访问」→「集成」→「App Store Connect API」→「团队密钥」tab →「生成 API 密钥」 | 红框：用户和访问/集成/ASC API/团队密钥/生成按钮；账号名已打码 | 官方管理中心截图（用户实操） | 2026-11-26 |

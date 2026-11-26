@@ -44,6 +44,23 @@ def build_credentials(env: Dict[str, str]) -> Dict[str, dict]:
     creds: Dict[str, dict] = {"huawei": {"apps": {}}, "honor": {"apps": {}},
                               "oppo": {"apps": {}}, "vivo": {"apps": {}},
                               "xiaomi": {"apps": {}}, "qq": {}}
+    # Apple ASC（FB-008；账号级 API Key：issuer/key/p8 顶层共用，apps 包名→数字 ID 映射。
+    # 宽松构建：APPLE_KEY_ID 缺席时跳过（Apple 处于配置中途不影响安卓六店））
+    if env.get("APPLE_KEY_ID"):
+        apple_apps = {}
+        for app in FAMILY_APPS.values():
+            aid = (app.get("stores", {}).get("apple") or {}).get("app_id", "")
+            if aid:
+                apple_apps[app["package"]] = int(aid) if str(aid).isdigit() else aid
+        creds["apple"] = {
+            "country": "cn",
+            "api_key": {
+                "issuer_id": env.get("APPLE_ISSUER_ID", ""),
+                "key_id": env["APPLE_KEY_ID"],
+                "private_key_path": os.path.expanduser(env.get("APPLE_P8_PATH", "")),
+            },
+            "apps": apple_apps,
+        }
     for app in FAMILY_APPS.values():
         pkg = app["package"]
         sid = app["stores"]

@@ -130,6 +130,25 @@
 - **五概念区分（页面分列展示）**：`user_id`（账号 ID，进 .env）／`access_secret`（API 密钥，进 .env）／`app_id`（应用条目 ID，注册表不收集）／`openid`（32 位大写 hex，不收集）／`app_key`（SDK 用，不收集）
 - **三图分工**：YYB-01=App ID 条／YYB-02=头像菜单（UserID 复制+账户管理入口）／YYB-03=API发布接口页（access_secret）——对应关系已与用户确认，页面不得另行解读
 
+### 7. Apple App Store Connect（apple，FB-008 补录 2026-11-26）
+
+| 页面字段 key | .env KEY | credentials.json 路径 | 消费点 | 格式校验 |
+|---|---|---|---|---|
+| `apple_issuer_id` | `APPLE_ISSUER_ID` | `apple.api_key.issuer_id` | apple.py（fastlane 底层 ES256 JWT） | UUID 格式（ASC 集成页顶部） |
+| `apple_key_id` | `APPLE_KEY_ID` | `apple.api_key.key_id` | 同上 | 10 位大写字母数字（如 ZPRTFGF23P） |
+| `apple_p8_path` | `APPLE_P8_PATH` | `apple.api_key.private_key_path` | 同上（`~` 展开） | 本地 .p8 路径，文件须存在 |
+| `apple_app_id` | —（注册表 `stores.apple.app_id`） | `apple.apps.<pkg>`（数字 ID） | apple.py（查询/提审定位 App） | 纯数字（ASC App 页面 URL 的 id） |
+
+- **前置子步骤（2026-11-26 用户实操+截图）**：
+  1. 前提：**Account Holder 或 Admin 角色**；上架前须在 ASC 先建好 App（**API 不能新建 App**——与六安卓店结论同构）
+  2. App Store Connect →「**用户和访问**」→「**集成**」→ 左侧「**App Store Connect API**」→ 选「**团队密钥**」tab
+     📷 APPLE-01 ![ASC 集成页](../tools/assets/credential-guide/apple-01-integration-tab.png)
+  3. 点「**生成 API 密钥**」→ 访问权限选「**App Manager**」或 Admin → 记下页面顶部的 **Issuer ID** + 该行的 **密钥 ID（Key ID）** → 点「下载 API 密钥」得 `.p8` 文件
+  4. ⚠️ **.p8 只能下载一次**——立即存入 `~/.store-publisher/AuthKey_<KeyID>.p8`（本机已存：`AuthKey_ZPRTFGF23P.p8`）
+- **多 App 口径**：ASC API Key 为**账号级**（issuer/key/p8 三件顶层共用），每个 App 在 `apple.apps` 下一条数字 ID 映射——与安卓六店同构
+- **密钥不会过期**（页面原文），最多同时 50 个有效密钥；泄露即吊销重发
+- env_bridge 宽松构建：`APPLE_KEY_ID` 缺席时跳过 apple 段（配置中途不影响安卓六店）
+
 ## 三、导出 .env 结构契约
 
 页面导出必须与 `~/.store-publisher/.env` 现有结构逐字节兼容（`family/env_bridge.py: load_env` 解析：`#` 注释行、`KEY=VALUE`、strip 空白）：
