@@ -47,7 +47,7 @@
 
 - **前置子步骤（2026-11-24 用户实操细化+截图）**：
   1. HONOR Developers 管理中心 → 左侧「**开放能力**」→「**凭证**」→「**API密钥**」tab
-  2. 点右上「**申请凭证**」→ **同一列表页 Client_id 与密钥两列并列显示**，分别复制（后台称呼就是「Client_id」「密钥」，均 32 位小写 hex）
+  2. 点右上「**申请凭证**」→ **同一列表页 Client_id 与密钥两列并列显示**，分别复制（后台称呼就是「Client_id」「密钥」；Client_id=32 位小写 hex，密钥=32 位字母数字大小写混合）
      📷 HONOR-01 ![荣耀申请凭证](../tools/assets/credential-guide/honor-01-apply-credential.png)
 - 教训框：文档站已迁 developer.honor.com（旧 hihonor 域名 301）
 
@@ -56,14 +56,14 @@
 | 页面字段 key | .env KEY | credentials.json 路径 | 消费点 | 格式校验 |
 |---|---|---|---|---|
 | `xiaomi_email` | `XIAOMI_USERNAME` | `xiaomi.apps.<pkg>.email` | xiaomi.py:76 | 邮箱格式 |
-| `xiaomi_private_key` | `XIAOMI_PRIVATE_KEY` | `xiaomi.apps.<pkg>.password` | xiaomi.py:76 | `^[a-z0-9]{48}$` |
+| `xiaomi_private_key` | `XIAOMI_PRIVATE_KEY` | `xiaomi.apps.<pkg>.password` | xiaomi.py:76 | `^[a-z0-9]{40,64}$`（实测 50 位） |
 | `xiaomi_public_key_path` | `XIAOMI_PUBLIC_CER` | `xiaomi.apps.<pkg>.public_key` | xiaomi.py:76→`_cert_path` | 本地路径存在性提示（页面不校验文件系统） |
 
 - ⚠️ **三处 KEY 名 ≠ JSON 字段名**（本店是映射陷阱高发区）：`XIAOMI_USERNAME→email`、`XIAOMI_PRIVATE_KEY→password`、`XIAOMI_PUBLIC_CER→public_key`
 - **前置子步骤（2026-11-24 用户实操细化+截图）**：
   1. 管理中心 →「**自动发布接口**」页（应用服务组下）
   2. 「**获取公钥**」区：**下载 X509 公钥证书 .cer** → 按约定放入 `~/.store-publisher/xiaomi-dev.api.public.cer`（现值）
-  3. 「**获取私钥**」区：复制私钥串（48 位小写字母数字；语义=SIG 加密的 password；规则页注释：未获取私钥时接口 password=登录密码，已获取后=私钥字符串）
+  3. 「**获取私钥**」区：复制私钥串（40-64 位小写字母数字，实测 50 位；语义=SIG 加密的 password；规则页注释：未获取私钥时接口 password=登录密码，已获取后=私钥字符串）
      📷 MI-01 ![小米自动发布接口页](../tools/assets/credential-guide/mi-01-auto-publish-keys.png)
   4. 记录小米账号邮箱（=XIAOMI_USERNAME）
 - ⚠️ **危险按钮警示**：「重置私钥」**不要点**——重置后旧私钥立即失效、以最新为准（影响已配置链路），页面红框标注
