@@ -435,6 +435,9 @@ def _get_upload_sem() -> threading.Semaphore:
     return _upload_sem
 
 
+_COLLECTOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
+
+
 def _history_path():
     p = os.path.abspath(_HISTORY_FILE)
     os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -1512,6 +1515,66 @@ class Handler(BaseHTTPRequestHandler):
                 return self._auth_error_response(denied[0], denied[1])
             if path == "/":
                 return _html_response(self, INDEX_HTML)
+            if path == "/api/doctor":
+                # FB-002/FB-008：collector 页面在线真实诊断（只读 query_status，零发布风险）。
+                # app 参数容错：接受 family 注册表 key（如 demoapp）或包名
+                # （如 com.example.invoice）；缺省取注册表第一个应用。
+                from urllib.parse import parse_qs
+                from family.apps import FAMILY_APPS
+                qs = parse_qs(urlparse(self.path).query)
+                raw_app = (qs.get("app") or [""])[0].strip()
+                app_key = ""
+                if raw_app in FAMILY_APPS:
+                    app_key = raw_app
+                elif raw_app:
+                    for k, v in FAMILY_APPS.items():
+                        if v.get("package") == raw_app:
+                            app_key = k
+                            break
+                if not app_key:
+                    app_key = next(iter(FAMILY_APPS), "")
+                if not app_key:
+                    return _json_response(self, {"error": "family 注册表无应用", "results": {}}, 200)
+                from family.cli import doctor_results
+                try:
+                    creds = load_credentials(self.credentials_path)
+                except Exception as e:  # noqa: BLE001
+                    return _json_response(self, {"error": f"凭证未配置: {e}", "results": {}}, 200)
+                try:
+                    result = doctor_results(app_key, creds)
+                except Exception as e:  # noqa: BLE001
+                    return _json_response(self, {"error": f"{type(e).__name__}: {e}", "results": {}}, 200)
+                return _json_response(self, result, 200)
+            if path == "/collector":
+                html_path = os.path.join(_COLLECTOR_DIR, "credential-collector.html")
+                if not os.path.isfile(html_path):
+                    return _json_response(self, {"error": "collector 页面不存在"}, 404)
+                with open(html_path, "r", encoding="utf-8") as f:
+                    return _html_response(self, f.read())
+            if path.startswith("/assets/credential-guide/"):
+                name = os.path.basename(path)
+                asset = os.path.join(_COLLECTOR_DIR, "assets", "credential-guide", name)
+                if not os.path.isfile(asset):
+                    self.send_response(404); self.end_headers(); return
+                data = open(asset, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path.startswith("/collector/assets/"):
+                name = os.path.basename(path)
+                asset = os.path.join(_COLLECTOR_DIR, "assets", "credential-guide", name)
+                if not os.path.isfile(asset):
+                    self.send_response(404); self.end_headers(); return
+                data = open(asset, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path == "/api/apps":
                 catalog = self._catalog()
                 me = _request_user(self)

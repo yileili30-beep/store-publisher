@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Dict
 
 from app_store.config import load_credentials
 from app_store.registry import get_adapter
@@ -76,22 +77,11 @@ def cmd_guard(args) -> int:
     return 0 if result["ok"] else 2
 
 
-def cmd_doctor(args) -> int:
-    """L3 真实凭证可用性诊断：逐店调用只读 query_status（零发布风险）。
-
-    状态九态（docs/ROUND2_AUDIT.md §四）：verified 认证通过 / auth_failed 认证失败 /
-    permission_denied 权限不足 / app_not_found 应用未关联 / network_error 暂时无法验证 /
-    not_ready 凭证未配置 / not_supported 暂不支持自动验证 / failed 其他失败。
-    """
-    import json as _json
-    app = get_app(args.app)
+def doctor_results(app_key: str, creds: Dict) -> Dict:
+    """doctor 核心（供 CLI 与看板 /api/doctor 共用）：只读 query_status 九态归类。"""
+    app = get_app(app_key)
     pkg = app["package"]
-    try:
-        creds = load_credentials(str(CREDENTIALS_PATH))
-    except Exception as e:  # noqa: BLE001
-        print(f"❌ 凭证未配置（先跑 family sync-credentials）：{e}")
-        return 1
-    stores = SIX_STORES + (["apple"] if creds.get("apple") else [])   # FB-008：七店诊断
+    stores = SIX_STORES + (["apple"] if creds.get("apple") else [])
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     def diagnose(store: str):
@@ -100,19 +90,19 @@ def cmd_doctor(args) -> int:
             problems = adapter.check()
             if problems:
                 return store, {"status": "not_supported", "detail": "；".join(problems)}
-            st = adapter.query_status(pkg)   # 只读：认证+权限+应用关联一次验证
+            st = adapter.query_status(pkg)
             return store, {"status": "verified", "detail": f"线上={st.live_version_codes or '-'} 审核中={st.reviewing_version_names or '-'}"}
-        except Exception as e:  # noqa: BLE001 - 诊断要容错并归类
+        except Exception as e:  # noqa: BLE001
             msg = str(e)
             low = msg.lower()
             if any(k in low for k in ("401", "token", "unauthorized", "签名", "认证", "secret")):
                 status = "auth_failed"
             elif any(k in low for k in ("403", "forbidden", "权限", "permission")):
                 status = "permission_denied"
+            elif any(k in msg for k in ("处理中", "请勿重复", "限流")) or any(k in low for k in ("busy", "rate limit", "frequent")):
+                status = "store_busy"
             elif any(k in msg for k in ("没有", "未找到", "不存在")) and any(k in low for k in ("apps", "app", "pkg")):
                 status = "app_not_found"
-            elif any(k in msg for k in ("处理中", "请勿重复", "限流")) or any(k in low for k in ("busy", "rate limit", "frequent")):
-                status = "store_busy"   # 商店限流/状态锁，稍后重试（apkgo category 思路）
             elif any(k in low for k in ("网络", "timeout", "connection", "超时")):
                 status = "network_error"
             else:
@@ -125,26 +115,32 @@ def cmd_doctor(args) -> int:
         for fut in as_completed(futs):
             store, row = fut.result()
             results[store] = row
+    verified = sum(1 for r in results.values() if r["status"] == "verified")
+    return {"app": pkg, "verified": verified, "total": len(stores),
+            "all_passed": verified == len(stores), "results": results}
 
+
+def cmd_doctor(args) -> int:
+    import json as _json
+    try:
+        creds = load_credentials(str(CREDENTIALS_PATH))
+    except Exception as e:  # noqa: BLE001
+        print(f"❌ 凭证未配置（先跑 family sync-credentials）：{e}")
+        return 1
+    result = doctor_results(args.app, creds)
+    ok, total = result["verified"], result["total"]
+    if args.json:
+        print(_json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["all_passed"] else 2
     LABEL = {"verified": "✅ 认证通过", "auth_failed": "❌ 认证失败", "permission_denied": "⚠️ 权限不足",
              "app_not_found": "⚠️ 应用未关联", "network_error": "🌐 暂时无法验证", "failed": "❌ 失败",
              "store_busy": "⏳ 商店限流/处理中（稍后重试）", "not_supported": "⚪ 暂不支持自动验证", "not_ready": "⚪ 凭证未配置"}
-    ok = 0
-    for store in stores:
-        row = results[store]
-        ok += row["status"] == "verified"
-    if args.json:
-        print(_json.dumps({"app": pkg, "verified": ok, "total": len(stores),
-                           "all_passed": ok == len(stores), "results": results},
-                          ensure_ascii=False, indent=2))
-        return 0 if ok == len(stores) else 2
-    print(f"【{app['name']}】{pkg} 凭证诊断（只读验证，零发布风险）：")
-    for store in stores:
-        row = results[store]
-        label = LABEL.get(row["status"], row["status"])
-        print(f"  {store:8s} {label}  {row['detail']}")
-    print(f"\n结论：{ok}/{len(stores)} 认证通过。格式符合≠凭证可用——本命令才是真实可用性验证。")
-    return 0 if ok == len(SIX_STORES) else 2
+    app = get_app(args.app)
+    print(f"【{app['name']}】{result['app']} 凭证诊断（只读验证，零发布风险）：")
+    for store, row in result["results"].items():
+        print(f"  {store:8s} {LABEL.get(row['status'], row['status'])}  {row['detail']}")
+    print(f"\n结论：{ok}/{total} 认证通过。格式符合≠凭证可用——本命令才是真实可用性验证。")
+    return 0 if result["all_passed"] else 2
 
 
 def cmd_migrate(args) -> int:
