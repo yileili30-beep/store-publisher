@@ -24,7 +24,9 @@ def _mk_registry(tmp_path):
         platform_apps=[PlatformApp(platform_app_id="app1-android", product_id="app1",
                                    platform="android", package_identifier="com.test.app")],
         store_apps=[StoreApp(store_app_id="app1-honor", platform_app_id="app1-android",
-                             store_id="honor")],
+                             store_id="honor"),
+                    StoreApp(store_app_id="app1-vivo", platform_app_id="app1-android",
+                             store_id="vivo")],
     )
 
 
@@ -167,8 +169,8 @@ def _create(env, tmp_path):
     art = _mk_artifact(tmp_path)
     repo = _mk_ledger(tmp_path, art)
     app = dict(APP, repo=repo)
-    task, item, recon = R.create_task(env["reg"], "app1", app, "honor", art, repo)
-    return task, item, app
+    task, items, recons = R.create_task(env["reg"], "app1", app, [("honor", art)], repo)
+    return task, items[0], app
 
 
 def test_create_task_happy(env, tmp_path):
@@ -178,23 +180,48 @@ def test_create_task_happy(env, tmp_path):
     assert any(e.action == "precheck" for e in env["reg"].publish_events)
 
 
+def test_create_multi_store_atomic_block(env, tmp_path):
+    """多店创建原子性：一店产物核验不过 → 整体不落盘。"""
+    art_ok = _mk_artifact(tmp_path)
+    repo = _mk_ledger(tmp_path, art_ok)
+    from dataclasses import replace as _r
+    art_bad = _r(art_ok, artifact_id="app1-vivo-12", channel="vivo",
+                 file_path=str(tmp_path / "gone.apk"))
+    with pytest.raises(R.ReleaseError, match="vivo"):
+        R.create_task(env["reg"], "app1", dict(APP, repo=repo),
+                      [("honor", art_ok), ("vivo", art_bad)], repo)
+    assert not env["reg"].release_tasks and not env["reg"].release_items
+
+
 def test_create_blocks_on_sha_mismatch(env, tmp_path):
     art = _mk_artifact(tmp_path)
     repo = _mk_ledger(tmp_path, art, sha="f" * 64)
     with pytest.raises(R.ReleaseError, match="不一致"):
-        R.create_task(env["reg"], "app1", APP, "honor", art, repo)
+        R.create_task(env["reg"], "app1", APP, [("honor", art)], repo)
     assert not env["reg"].release_tasks  # 硬阻断不落任何记录
 
 
 def test_submit_happy_and_writeback(env, tmp_path):
     task, item, app = _create(env, tmp_path)
     out = R.submit_task(env["reg"], task.task_id, {}, app, notes="测试更新")
-    assert out["ok"] is True and out["remote_reference"] == "ref-123"
+    assert out["ok"] is True and out["results"][0]["remote_reference"] == "ref-123"
     assert item.status == "submitted"
-    assert task.status == "succeeded"
-    assert out["ledger_writeback"] == "updated"
+    assert out["task_status"] == "succeeded"
+    assert out["results"][0]["ledger_writeback"] == "updated"
     actions = [e.action for e in env["reg"].publish_events]
     assert "submit" in actions and "ledger_writeback" in actions
+
+
+def test_submit_guard_scoped_to_selected_stores(env, tmp_path, monkeypatch):
+    """2026-11-26 拍板：守卫只查任务选择的市场（单店任务不查六店）。"""
+    task, item, app = _create(env, tmp_path)
+    seen = {}
+    def spy_guard(creds, pkg, code, stores=None, allow_unverified=False):
+        seen["stores"] = stores
+        return {"ok": True, "message": "ok", "unverified": [], "online_max": 11}
+    monkeypatch.setattr(R, "run_guard", spy_guard)
+    R.submit_task(env["reg"], task.task_id, {}, app)
+    assert seen["stores"] == ["honor"]  # 单店任务只查 honor，不查全渠道
 
 
 def test_submit_duplicate_blocked(env, tmp_path):
@@ -202,6 +229,39 @@ def test_submit_duplicate_blocked(env, tmp_path):
     R.submit_task(env["reg"], task.task_id, {}, app)
     with pytest.raises(R.ReleaseError, match="重复提交拦截"):
         R.submit_task(env["reg"], task.task_id, {}, app)
+
+
+def test_submit_partial_failure_and_retry_only_failed(env, tmp_path, monkeypatch):
+    """多店：一店失败一店成功 → partially_succeeded；重试只跑失败店，成功店跳过。"""
+    art_h = _mk_artifact(tmp_path)
+    from dataclasses import replace as _r
+    vivo_apk = tmp_path / "测试V1.0.0-vivo.apk"
+    vivo_apk.write_bytes(b"fake-vivo-apk")
+    art_v = _r(art_h, artifact_id="app1-vivo-12", channel="vivo", file_path=str(vivo_apk))
+    repo = _mk_ledger(tmp_path, art_h)
+    with open(tmp_path / "repo" / "build-log.jsonl", "a", encoding="utf-8") as f:  # 补 vivo 台账行
+        f.write(json.dumps({"platform": "android", "channel": "vivo", "version": "1.0.0",
+                            "code": 12, "time": "2026-11-26T10:01:00",
+                            "artifact": str(vivo_apk), "sha256": R._sha256(str(vivo_apk)),
+                            "store_status": "未上架"}, ensure_ascii=False) + "\n")
+    app = dict(APP, repo=repo)
+    task, items, _ = R.create_task(env["reg"], "app1", app,
+                                   [("honor", art_h), ("vivo", art_v)], repo)
+    calls = []
+    class FlakyAdapter(_FakeAdapter):
+        def publish(self, release, dry_run=False):
+            calls.append(release.apk_path)
+            if "vivo" in str(release.apk_path) and len(calls) <= 2:
+                return SubmitResult(self.platform, False, "vivo: 网络超时", state=AuditState.UNKNOWN)
+            return super().publish(release, dry_run=dry_run)
+    monkeypatch.setattr(R, "get_adapter", lambda store, creds: FlakyAdapter())
+    out = R.submit_task(env["reg"], task.task_id, {}, app)
+    assert out["ok"] is False
+    assert out["task_status"] == "partially_succeeded"   # D-1：一成功一失败
+    # 重试：已提交店跳过，只重跑失败店
+    out2 = R.submit_task(env["reg"], task.task_id, {}, app)
+    assert out2["skipped_submitted"] == ["honor"]
+    assert out2["task_status"] == "succeeded"
 
 
 def test_submit_dry_run_zero_persistence(env, tmp_path):
@@ -226,26 +286,26 @@ def test_status_review_event_dedup_and_code_flip(env, tmp_path):
     task, item, app = _create(env, tmp_path)
     R.submit_task(env["reg"], task.task_id, {}, app)
     env["fake"]._state = AuditState.REVIEWING
-    out1 = R.query_task_status(env["reg"], task.task_id, {})
+    out1 = R.query_task_status(env["reg"], task.task_id, {})["stores"][0]
     assert out1["event_recorded"] is True
     assert out1["normalized"] == "in_review"
-    out2 = R.query_task_status(env["reg"], task.task_id, {})  # 同日同状态
+    out2 = R.query_task_status(env["reg"], task.task_id, {})["stores"][0]  # 同日同状态
     assert out2["event_recorded"] is False
     assert len([e for e in env["reg"].review_events]) == 1
     # 线上 code 翻转 → 三证链闭环
     env["fake"]._state = AuditState.PUBLISHED
     env["fake"]._live = [12]
     out3 = R.query_task_status(env["reg"], task.task_id, {})
-    assert out3["item_status"] == "published"
+    assert out3["stores"][0]["item_status"] == "published"
     assert out3["task_status"] == "succeeded"
-    assert "✅" in out3["evidence"]["3_code_live"]
+    assert "✅" in out3["stores"][0]["evidence"]["3_code_live"]
 
 
 def test_status_reject_reason_recorded(env, tmp_path):
     task, item, app = _create(env, tmp_path)
     R.submit_task(env["reg"], task.task_id, {}, app)
     env["fake"]._state = AuditState.REJECTED
-    out = R.query_task_status(env["reg"], task.task_id, {})
+    out = R.query_task_status(env["reg"], task.task_id, {})["stores"][0]
     assert out["normalized"] == "rejected"
     ev = env["reg"].review_events[-1]
     assert ev.reason_source == "api" and ev.raw_state == "rejected"

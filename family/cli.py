@@ -244,21 +244,28 @@ def cmd_release(args) -> int:
 
     if args.action == "create":
         from .artifacts import ARTIFACTS_PATH
-        arts = [a for a in load_artifacts(ARTIFACTS_PATH)
-                if a.package_identifier == app["package"]]
-        if args.artifact_id:
-            arts = [a for a in arts if a.artifact_id == args.artifact_id]
-        else:  # 自动选：渠道映射到目标店的最新包
-            arts = [a for a in arts if store_for_channel(a.channel or None) == args.store]
-            arts.sort(key=lambda a: int(a.build_number or 0), reverse=True)
-            arts = arts[:1]
-        if not arts:
-            print(f"❌ 无可选产物（app={args.app} store={args.store}）——先 family artifacts scan --dist <目录> --apply")
-            return 1
-        task, item, recon = create_task(reg, args.app, app, args.store, arts[0],
-                                        app.get("repo", ""), allow_no_ledger=args.no_ledger)
-        print(f"✅ 任务已创建：{task.task_id}")
-        print(f"  产物 {arts[0].artifact_id}（{recon['reason']}）")
+        arts_all = [a for a in load_artifacts(ARTIFACTS_PATH)
+                    if a.package_identifier == app["package"]]
+        store_arts = []
+        for store in args.store:
+            if args.artifact_id:
+                if len(args.store) > 1:
+                    print("❌ --artifact-id 仅支持单市场（多市场请按渠道自动匹配）")
+                    return 1
+                picked = [a for a in arts_all if a.artifact_id == args.artifact_id]
+            else:  # 自动选：渠道映射到该店的最新包
+                cands = [a for a in arts_all if store_for_channel(a.channel or None) == store]
+                cands.sort(key=lambda a: int(a.build_number or 0), reverse=True)
+                picked = cands[:1]
+            if not picked:
+                print(f"❌ {store} 无可选产物——先 family artifacts scan --dist <目录> --apply")
+                return 1
+            store_arts.append((store, picked[0]))
+        task, items, recons = create_task(reg, args.app, app, store_arts,
+                                          app.get("repo", ""), allow_no_ledger=args.no_ledger)
+        print(f"✅ 任务已创建：{task.task_id}（{len(items)} 个市场）")
+        for (store, art), recon in zip(store_arts, recons):
+            print(f"  {store:8s} 产物 {art.artifact_id}（{recon['reason']}）")
         print(f"  下一步：family release submit --task {task.task_id} --notes \"更新说明\"（先 --dry-run 验证）")
         return 0
     if args.action == "submit":
@@ -266,25 +273,32 @@ def cmd_release(args) -> int:
                           allow_unverified=args.allow_unverified,
                           allow_no_ledger=args.no_ledger, notes=args.notes or "")
         tag = "DRY-RUN " if out["dry_run"] else ""
-        print(f"{tag}{'✅' if out['ok'] else '❌'} [{out['store']}] {out['message']}"
-              + (f"（单号 {out['remote_reference']}）" if out["remote_reference"] else ""))
-        print(f"  守卫：{out['guard']}")
-        if out.get("ledger_writeback"):
-            print(f"  台账回写：store_status=已提审（{out['ledger_writeback']}）")
+        for r in out["results"]:
+            print(f"{tag}{'✅' if r.get('ok') else '❌'} [{r['store']}] {r['message']}"
+                  + (f"（单号 {r['remote_reference']}）" if r.get("remote_reference") else ""))
+            print(f"  守卫：{r['guard']}")
+            if r.get("ledger_writeback"):
+                print(f"  台账回写：store_status=已提审（{r['ledger_writeback']}）")
+        if out["skipped_submitted"]:
+            print(f"  ⏭ 已提交跳过（防重复）：{', '.join(out['skipped_submitted'])}")
+        if not out["dry_run"]:
+            print(f"  任务状态：{out['task_status']}")
         return 0 if out["ok"] else 2
     if args.action == "status":
         out = query_task_status(reg, args.task, creds)
         if args.json:
             print(_json.dumps(out, ensure_ascii=False, indent=2))
             return 0
-        print(f"任务 {out['task_id']}（{out['store']}）：父状态={out['task_status']} 子状态={out['item_status']}")
-        print(f"  审核：{out['raw_state']}（归一化 {out['normalized']}）{('——' + out['reason']) if out['reason'] else ''}")
-        ev = out["evidence"]
-        print(f"  三证链：①单号 {ev['1_submit_ref'][:60]}")
-        print(f"          ②审核 {ev['2_review_state']}")
-        print(f"          ③上架 {ev['3_code_live']}")
-        if not out["event_recorded"]:
-            print("  （今日同状态已记录，ReviewEvent 未重复落盘）")
+        print(f"任务 {out['task_id']}：父状态={out['task_status']}")
+        for row in out["stores"]:
+            print(f"  [{row['store']}] {row['item_status']}｜审核 {row['raw_state']}"
+                  f"（归一化 {row['normalized']}）{('——' + row['reason']) if row['reason'] else ''}")
+            ev = row["evidence"]
+            print(f"    三证链：①单号 {ev['1_submit_ref'][:56]}")
+            print(f"            ②审核 {ev['2_review_state']}")
+            print(f"            ③上架 {ev['3_code_live']}")
+            if not row["event_recorded"]:
+                print("    （今日同状态已记录，ReviewEvent 未重复落盘）")
         return 0
     # list
     rows = list_tasks(reg)
@@ -352,11 +366,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_migrate)
 
-    r = sub.add_parser("release", help="最小发布闭环：create/submit/status/list（荣耀首发，受控真实提审）")
+    r = sub.add_parser("release", help="发布闭环：create/submit/status/list（单店或多店，守卫只查所选市场）")
     r.add_argument("action", choices=["create", "submit", "status", "list"])
     r.add_argument("--task", default="", help="任务 ID（submit/status 必填）")
     r.add_argument("--app", default="demoapp")
-    r.add_argument("--store", default="honor", help="目标市场（最小闭环默认 honor）")
+    r.add_argument("--store", nargs="+", default=["honor"],
+                   help="目标市场，可多选：--store honor 或 --store honor xiaomi vivo")
     r.add_argument("--artifact-id", default="", help="指定产物（缺省自动选该店渠道最新包）")
     r.add_argument("--notes", default="", help="更新说明（submit 时传）")
     r.add_argument("--dry-run", action="store_true", help="submit 仅验证，零落盘零提交")

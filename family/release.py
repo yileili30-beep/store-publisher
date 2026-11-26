@@ -204,138 +204,179 @@ def _event(reg: Registry, item_id: str, action: str, result: str) -> None:
         release_item_id=item_id, action=action, result=result[:300], occurred_at=_now()))
 
 
-def create_task(reg: Registry, app_key: str, app: Dict, store: str,
-                artifact: Artifact, repo: str,
-                allow_no_ledger: bool = False) -> Tuple[ReleaseTask, ReleaseItem, Dict]:
-    """建任务：产物对账（硬阻断不落任何记录）→ Task/Item/Artifact 入 registry → PublishEvent(precheck)。"""
-    recon = reconcile_artifact(artifact, repo, allow_no_ledger=allow_no_ledger)
-    if not recon["ok"]:
-        raise ReleaseError(f"产物核验未过：{recon['reason']}")
-    store_app_id = f"{app_key}-{store}"
-    if not any(s.store_app_id == store_app_id for s in reg.store_apps):
-        raise ReleaseError(f"registry 无市场应用 {store_app_id}（先补 family/apps.py 并 migrate-catalog --apply）")
-    # 产物 upsert 进 registry（ReleaseItem.artifact_id 引用完整性要求）
-    reg.artifacts = [a for a in reg.artifacts if a.artifact_id != artifact.artifact_id] + [artifact]
+def create_task(reg: Registry, app_key: str, app: Dict,
+                store_artifacts: List[Tuple[str, Artifact]], repo: str,
+                allow_no_ledger: bool = False) -> Tuple[ReleaseTask, List[ReleaseItem], List[Dict]]:
+    """建任务（单店或多店）：全部产物先对账（任一硬阻断则整体不落盘，原子创建）
+    → Task + N Item + N Artifact upsert 入 registry → 每 Item 一条 PublishEvent(precheck)。
+
+    store_artifacts: [(store_id, Artifact), ...]——每市场指定各自产物（PUB-002）。
+    """
+    if not store_artifacts:
+        raise ReleaseError("至少选择一个市场")
+    # 先全量核验，后落任何记录（原子性：一店核验不过=任务不成立）
+    recons: List[Dict] = []
+    for store, art in store_artifacts:
+        store_app_id = f"{app_key}-{store}"
+        if not any(s.store_app_id == store_app_id for s in reg.store_apps):
+            raise ReleaseError(f"registry 无市场应用 {store_app_id}（先补 family/apps.py 并 migrate-catalog --apply）")
+        recon = reconcile_artifact(art, repo, allow_no_ledger=allow_no_ledger)
+        if not recon["ok"]:
+            raise ReleaseError(f"产物核验未过（{store}）：{recon['reason']}")
+        recons.append(recon)
+
     now = datetime.now().strftime("%Y%m%d%H%M%S")
+    stores_label = "+".join(s for s, _ in store_artifacts)
+    first_art = store_artifacts[0][1]
     task = ReleaseTask(
-        task_id=f"rt-{app_key}-{store}-{now}", product_id=app_key,
-        task_name=f"{app['name']} {artifact.version}+{artifact.build_number} → {store}",
+        task_id=f"rt-{app_key}-{stores_label}-{now}", product_id=app_key,
+        task_name=f"{app['name']} {first_art.version}+{first_art.build_number} → {stores_label}",
         status="ready", created_at=_now(), created_by="family-cli")
-    item = ReleaseItem(
-        release_item_id=f"ri-{app_key}-{store}-{now}", task_id=task.task_id,
-        store_app_id=store_app_id, artifact_id=artifact.artifact_id,
-        status="ready", started_at=_now())
+    items: List[ReleaseItem] = []
+    for (store, art), recon in zip(store_artifacts, recons):
+        reg.artifacts = [a for a in reg.artifacts if a.artifact_id != art.artifact_id] + [art]
+        item = ReleaseItem(
+            release_item_id=f"ri-{app_key}-{store}-{now}", task_id=task.task_id,
+            store_app_id=f"{app_key}-{store}", artifact_id=art.artifact_id,
+            status="ready", started_at=_now())
+        reg.release_items.append(item)
+        items.append(item)
+        _event(reg, item.release_item_id, "precheck",
+               f"{recon['reason']}；sha256={recon['sha256'][:16]}…")
     reg.release_tasks.append(task)
-    reg.release_items.append(item)
-    _event(reg, item.release_item_id, "precheck",
-           f"{recon['reason']}；sha256={recon['sha256'][:16]}…")
-    task.status = derive_task_status([item])
+    task.status = derive_task_status(items)
     save_registry(reg)
-    return task, item, recon
+    return task, items, recons
 
 
 def submit_task(reg: Registry, task_id: str, creds: Dict, app: Dict,
-                store_creds_check: bool = True, dry_run: bool = False,
+                dry_run: bool = False,
                 allow_unverified: bool = False, allow_no_ledger: bool = False,
                 notes: str = "") -> Dict[str, Any]:
-    """受控提审。重复提交硬阻断；dry_run 纯验证零落盘。"""
+    """受控提审（单店或多店）：已提交子任务跳过（仅重试失败/待提审项），
+    各市场独立成败互不拖累；版本守卫只查本任务选择的市场（2026-11-26 拍板）。
+    dry_run 纯验证零落盘。"""
     task, items = _find_task(reg, task_id)
-    if len(items) != 1:
-        raise ReleaseError(f"最小闭环仅支持单市场任务（当前 {len(items)} 个子任务）")
-    item = items[0]
-    if item.status in ITEM_OK:
-        raise ReleaseError(f"重复提交拦截：子任务已是 {item.status}（提审单号见 PublishEvent），禁止重复提交")
-    if item.status not in ITEM_OPEN | {"submit_failed"}:
-        raise ReleaseError(f"子任务状态 {item.status} 不可提交")
-    art = _artifact_from_reg(reg, item.artifact_id)
-    store = item.store_app_id.rsplit("-", 1)[-1]
+    pending = [i for i in items if i.status in ITEM_OPEN | {"submit_failed"}]
+    skipped = [i for i in items if i.status in ITEM_OK]
+    if not pending:
+        raise ReleaseError(
+            f"重复提交拦截：全部子任务已提交（{', '.join(i.status for i in items)}），无待提审项")
     repo = app.get("repo", "")
+    task_stores = sorted({i.store_app_id.rsplit("-", 1)[-1] for i in items})
 
-    # 提交前复核：sha256 对账（防 create 后包被替换）+ guard 强制前置（fail-closed）
-    recon = reconcile_artifact(art, repo, allow_no_ledger=allow_no_ledger)
-    if not recon["ok"]:
-        raise ReleaseError(f"提交前复核未过：{recon['reason']}")
-    g = run_guard(creds, art.package_identifier, int(art.build_number),
-                  allow_unverified=allow_unverified)
-    if not g["ok"]:
-        raise ReleaseError(f"版本守卫拦截：{g['message']}")
+    # 提交前复核：每产物 sha256 对账（防 create 后包被替换）
+    for item in pending:
+        art = _artifact_from_reg(reg, item.artifact_id)
+        recon = reconcile_artifact(art, repo, allow_no_ledger=allow_no_ledger)
+        if not recon["ok"]:
+            raise ReleaseError(
+                f"提交前复核未过（{item.store_app_id.rsplit('-', 1)[-1]}）：{recon['reason']}")
 
-    adapter = get_adapter(store, creds)
-    problems = adapter.check()
-    if problems:
-        raise ReleaseError(f"凭证校验未过：{'；'.join(problems)}")
-    release = Release(
-        package_name=art.package_identifier, version_name=art.version,
-        version_code=int(art.build_number), apk_path=art.file_path,
-        release_notes=notes or task.task_name)
-    res = adapter.publish(release, dry_run=dry_run)
-    out = {"task_id": task_id, "store": store, "dry_run": dry_run,
-           "ok": bool(res.ok), "message": res.message,
-           "remote_reference": res.remote_reference, "state": res.state.value,
-           "guard": g["message"]}
-    if dry_run:
-        return out
+    # 版本守卫强制前置（fail-closed）：只查任务选择的市场；同 code 只查一次
+    pkg = _artifact_from_reg(reg, pending[0].artifact_id).package_identifier
+    codes = sorted({int(_artifact_from_reg(reg, i.artifact_id).build_number) for i in pending})
+    guards: Dict[int, Dict] = {}
+    for code in codes:
+        g = run_guard(creds, pkg, code,
+                      stores=task_stores, allow_unverified=allow_unverified)
+        if not g["ok"]:
+            raise ReleaseError(f"版本守卫拦截（code {code}，范围 {'/'.join(task_stores)}）：{g['message']}")
+        guards[code] = g
 
-    item.started_at = item.started_at or _now()
-    item.completed_at = _now()
-    item.remote_status = res.state.value
-    item.status = "submitted" if res.ok else "submit_failed"
-    _event(reg, item.release_item_id, "submit",
-           f"{'OK' if res.ok else 'FAIL'} {res.message} ref={res.remote_reference}")
-    if g["unverified"]:
-        _event(reg, item.release_item_id, "precheck",
-               f"guard 人工豁免（查询失败未参与比对）: {','.join(g['unverified'])}")
-    if res.ok:
-        wb = writeback_store_status(repo, art, "已提审")
-        _event(reg, item.release_item_id, "ledger_writeback", f"store_status=已提审 ({wb})")
-        out["ledger_writeback"] = wb
-    task.status = derive_task_status(items)
-    save_registry(reg)
-    return out
+    results: List[Dict[str, Any]] = []
+    for item in pending:
+        store = item.store_app_id.rsplit("-", 1)[-1]
+        art = _artifact_from_reg(reg, item.artifact_id)
+        g = guards[int(art.build_number)]
+        row: Dict[str, Any] = {"store": store, "artifact_id": art.artifact_id,
+                               "guard": g["message"], "skipped": False}
+        try:
+            adapter = get_adapter(store, creds)
+            problems = adapter.check()
+            if problems:
+                raise ReleaseError(f"凭证校验未过：{'；'.join(problems)}")
+            release = Release(
+                package_name=art.package_identifier, version_name=art.version,
+                version_code=int(art.build_number), apk_path=art.file_path,
+                release_notes=notes or task.task_name)
+            res = adapter.publish(release, dry_run=dry_run)
+            row.update(ok=bool(res.ok), message=res.message,
+                       remote_reference=res.remote_reference, state=res.state.value)
+            if not dry_run:
+                item.started_at = item.started_at or _now()
+                item.completed_at = _now()
+                item.remote_status = res.state.value
+                item.status = "submitted" if res.ok else "submit_failed"
+                _event(reg, item.release_item_id, "submit",
+                       f"{'OK' if res.ok else 'FAIL'} {res.message} ref={res.remote_reference}")
+                if g["unverified"]:
+                    _event(reg, item.release_item_id, "precheck",
+                           f"guard 人工豁免（查询失败未参与比对）: {','.join(g['unverified'])}")
+                if res.ok:
+                    wb = writeback_store_status(repo, art, "已提审")
+                    _event(reg, item.release_item_id, "ledger_writeback",
+                           f"store_status=已提审 ({wb})")
+                    row["ledger_writeback"] = wb
+        except ReleaseError as e:
+            row.update(ok=False, message=str(e), remote_reference="", state="")
+            if not dry_run:
+                item.completed_at = _now()
+                item.status = "submit_failed"
+                _event(reg, item.release_item_id, "submit", f"FAIL {e}")
+        results.append(row)
+    if not dry_run:
+        task.status = derive_task_status(items)
+        save_registry(reg)
+    return {"task_id": task_id, "dry_run": dry_run, "task_status": task.status,
+            "results": results,
+            "skipped_submitted": [i.store_app_id.rsplit("-", 1)[-1] for i in skipped],
+            "ok": all(r.get("ok") for r in results) and bool(results)}
 
 
 def query_task_status(reg: Registry, task_id: str, creds: Dict) -> Dict[str, Any]:
-    """状态回查：ReviewEvent 落盘（去重键=item+raw_state+日期）+ 三证链判定。"""
+    """状态回查（逐子任务）：ReviewEvent 落盘（去重键=item+raw_state+日期）+ 三证链判定。"""
     task, items = _find_task(reg, task_id)
-    item = items[0]
-    art = _artifact_from_reg(reg, item.artifact_id)
-    store = item.store_app_id.rsplit("-", 1)[-1]
-    adapter = get_adapter(store, creds)
-    st = adapter.query_status(art.package_identifier)
-
-    raw = st.state.value
     today = datetime.now().strftime("%Y-%m-%d")
-    dup = any(e.release_item_id == item.release_item_id and e.raw_state == raw
-              and e.occurred_at.startswith(today) for e in reg.review_events)
-    reason = st.audit_note or st.review_message or ("市场接口未提供" if st.state == AuditState.REJECTED else "")
-    if not dup:
-        reg.review_events.append(ReviewEvent(
-            review_event_id=f"re-{datetime.now().strftime('%Y%m%d%H%M%S%f')}",
-            release_item_id=item.release_item_id,
-            status=STATE_NORMALIZE.get(raw, "unknown"), reason=reason,
-            reason_source="api", raw_state=raw, occurred_at=_now()))
+    rows: List[Dict[str, Any]] = []
+    for item in items:
+        store = item.store_app_id.rsplit("-", 1)[-1]
+        art = _artifact_from_reg(reg, item.artifact_id)
+        adapter = get_adapter(store, creds)
+        st = adapter.query_status(art.package_identifier)
 
-    # 三证链：①提审单号 ②审核状态 ③线上 code 翻转
-    ref = next((e.result for e in reg.publish_events
-                if e.release_item_id == item.release_item_id and e.action == "submit"), "")
-    code_live = int(art.build_number) in (st.live_version_codes or [])
-    if code_live and item.status != "published":
-        item.status = "published"
-        task.status = derive_task_status(items)
-    item.remote_status = raw
+        raw = st.state.value
+        dup = any(e.release_item_id == item.release_item_id and e.raw_state == raw
+                  and e.occurred_at.startswith(today) for e in reg.review_events)
+        reason = st.audit_note or st.review_message or (
+            "市场接口未提供" if st.state == AuditState.REJECTED else "")
+        if not dup:
+            reg.review_events.append(ReviewEvent(
+                review_event_id=f"re-{datetime.now().strftime('%Y%m%d%H%M%S%f')}",
+                release_item_id=item.release_item_id,
+                status=STATE_NORMALIZE.get(raw, "unknown"), reason=reason,
+                reason_source="api", raw_state=raw, occurred_at=_now()))
+
+        ref = next((e.result for e in reg.publish_events
+                    if e.release_item_id == item.release_item_id and e.action == "submit"), "")
+        code_live = int(art.build_number) in (st.live_version_codes or [])
+        if code_live and item.status != "published":
+            item.status = "published"
+        item.remote_status = raw
+        rows.append({
+            "store": store, "item_status": item.status, "raw_state": raw,
+            "normalized": STATE_NORMALIZE.get(raw, "unknown"),
+            "reason": reason, "event_recorded": not dup,
+            "evidence": {
+                "1_submit_ref": ref or "(无提审记录)",
+                "2_review_state": st.audit_note or raw,
+                "3_code_live": f"{'✅ 线上已含' if code_live else '未上架'} code {art.build_number}"
+                               f"（线上: {st.live_version_codes or '-'}）",
+            },
+        })
+    task.status = derive_task_status(items)
     save_registry(reg)
-    return {
-        "task_id": task_id, "store": store, "task_status": task.status,
-        "item_status": item.status, "raw_state": raw,
-        "normalized": STATE_NORMALIZE.get(raw, "unknown"),
-        "reason": reason, "event_recorded": not dup,
-        "evidence": {
-            "1_submit_ref": ref or "(无提审记录)",
-            "2_review_state": st.audit_note or raw,
-            "3_code_live": f"{'✅ 线上已含' if code_live else '未上架'} code {art.build_number}"
-                           f"（线上: {st.live_version_codes or '-'}）",
-        },
-    }
+    return {"task_id": task_id, "task_status": task.status, "stores": rows}
 
 
 def list_tasks(reg: Registry) -> List[Dict[str, Any]]:
