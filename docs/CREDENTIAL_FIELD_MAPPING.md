@@ -25,7 +25,7 @@
 | `huawei_client_secret` | `HUAWEI_CLIENT_SECRET` | `huawei.apps.<pkg>.client_secret` | huawei.py | `^[0-9a-fA-F]{64}$` |
 
 - **前置子步骤（有顺序，2026-11-24 人工确认的最新管理中心流程）**：
-  1. 前提：应用已在 AGC 控制台创建（家族已建，跳过）——展示「本 App app_id=123456789（注册表注入）」
+  1. 前提：应用已在 AGC 控制台创建（家族已建，跳过）——展示「本 App app_id=<DEMO-HUAWEI-APPID>（示例，实际值见 family/apps.py）」
   2. 进入**开发者管理** → 左侧找到 **API 凭证**（「凭证」，ID、证书和 Profile 组下）→ 选择**开发者凭证**（「开发者级凭证」tab）→ 新建下方的 **API 客户端凭证**（⚠️ 非上方「服务账号凭证」）
      📷 HW-01 ![华为凭证页](../tools/assets/credential-guide/hw-01-api-credentials.png)
   3. 表单：选择**管理员**身份；凭证名称**自定义命名** → 确认
@@ -90,7 +90,7 @@
   3. **查看是否已有服务端应用**：没有则「新建应用+」，有则直接进详情
   4. 复制 **client_id / client_secret**（本市场后台称呼就叫这两个名字）
 - ⚠️ **归属认知（2026-11-24 修正）**：服务端应用**挂在具体产品（App）下创建**（截图面包屑显示产品下拉）——凭证疑似**应用级**而非账号级；现存两对（1234…/1234…）可能分别属示例应用/示例应用，**归属待人工确认**（实测两对查示例应用包名均 errno=0，可能因"客户端应用"关联列同时勾了两个 App）
-- 错误提醒：⚠️ 8 位数字（如 12345678）是应用 app_id 不是本次发布 API 凭证——官方报错原文「Client Id应该包含19个字符」，正确 client_id 必须满足本表 `^\d{19}$` 格式；若创建入口不可见，可能需企业主体认证（**以平台实际显示为准，未经官方文档证实不作绝对结论**）
+- 错误提醒：⚠️ 8 位纯数字是应用 app_id 不是本次发布 API 凭证——官方报错原文「Client Id应该包含19个字符」，正确 client_id 必须满足本表 `^\d{19}$` 格式；若创建入口不可见，可能需企业主体认证（**以平台实际显示为准，未经官方文档证实不作绝对结论**）
 - ~~备用对建议吊销~~（旧说法作废）：两对均不可吊销，归属确认后再定页面表单是否按 App 分列
 
 ### 5. vivo（vivo）
@@ -108,8 +108,8 @@
   2. 开通后页面直接显示「您已获得api接口能力」→ 复制 **access_key / access_secret**
      📷 VIVO-01 ![vivo api管理页](../tools/assets/credential-guide/vivo-01-api-management.png)
 - ⚠️ **危险按钮警示**：「更新」= 重置凭证，点击后旧 key/secret 立即失效——已配置链路会断，不要随手点
-- 教训框：⚠️ 两套凭证互不通用（实弹：MCP token 查询通、REST 需另行开通）；示例应用 MCP 侧 objectId=123456（注册表展示项）
-- 展示不收集：MCP 侧示例应用 objectId=123456（family/apps.py 之 stores.vivo.object_id，供 MCP 查询用）
+- 教训框：⚠️ 两套凭证互不通用（实弹：MCP token 查询通、REST 需另行开通）；示例应用 MCP 侧 objectId=<DEMO-VIVO-OBJID>（示例，实际值见 family/apps.py）
+- 展示不收集：MCP 侧示例应用 objectId 见 family/apps.py 之 stores.vivo.object_id（DEMO-VIVO-OBJID 为示例，供 MCP 查询用）
 
 ### 6. 应用宝（qq）——⚠️ 结构特例
 
@@ -119,7 +119,7 @@
 | `yyb_access_secret` | `YYB_ACCESS_SECRET` | `qq.access_secret`（**顶层**） | qq.py:49 | `^[0-9a-f]{32}$` |
 
 - ⚠️ **唯一非 `apps.<pkg>` 内嵌结构**：user_id/access_secret 是账号级**顶层字段**（全 App 共用一份）；包名→app_id 映射在 `qq.apps`，**值为纯字符串**（非对象，qq.py:61 `apps.get(pkg) or credentials.get("app_id")`）
-- qq 的 app_id **不在页面收集**：来自 `family/apps.py → env_bridge`（示例应用=1234567890）
+- qq 的 app_id **不在页面收集**：来自 `family/apps.py → env_bridge`（示例应用=<DEMO-YYB-APPID>（示例，实际值见 family/apps.py））
 - **前置子步骤（2026-11-24 用户实操细化+三图，图用途已与用户确认）**：
   1. **主账号**登录管理中心，申请开通 **API 发布接口**：头像菜单 →「**账户管理**」→ 左侧菜单「**API发布接口**」→「API接口申请」页面下方复制 **access_secret**（32 hex，页面字段名就叫 access_secret）
      📷 YYB-03 ![应用宝API发布接口 access_secret](../tools/assets/credential-guide/yyb-03-api-publish-secret.png)（头像菜单入口：📷 YYB-02 ![头像菜单](../tools/assets/credential-guide/yyb-02-userid-menu.png)）

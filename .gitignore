@@ -72,3 +72,6 @@ config/login_log.jsonl
 
 # 各平台官方 API 文档存档（本地参考用，不入库）
 docs/*_api_guide.txt
+
+# 本地真实应用目录（含本机路径与真名，不入仓；样例见 catalog.example.json）
+apps/catalog.json

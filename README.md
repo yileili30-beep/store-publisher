@@ -209,3 +209,40 @@ appstore --json status --app example-app --credentials config/credentials.json
 - [CLI 参考手册](docs/CLI_REFERENCE.md)
 - [各平台接入清单](docs/STORE_ACCESS.md)
 - [架构说明](docs/ARCHITECTURE.md)
+
+---
+
+## 快速上手（新用户从零到跑通）
+
+```bash
+# 1. 安装（上游 hub + family 适配层一个包）
+pip install -e .
+
+# 2. 打开凭证收集引导页（本地离线运行）
+open tools/credential-collector.html     # 按六店指引开通凭证并填写
+
+# 3. 导出 .env → 放入 ~/.store-publisher/.env（页面内导出按钮）
+
+# 4. 转换 + 验证
+family sync-credentials                  # .env → config/credentials.json（600 权限）
+family doctor                            # L3 真实可用性诊断（六店只读验证，零发布风险）
+family status                            # 六店线上版本/审核状态
+```
+
+发版流程：`family guard`（versionCode 守卫）→ `appstore publish --all`（六店上传提审）。
+
+## 模块边界
+
+| 目录 | 归属 | 说明 |
+|---|---|---|
+| `app_store/` | 上游 app-publish-hub | 仅 vivo.py 有一处修复（业务拒绝 subCode 拦截，commit 有注） |
+| `family/` | 自研适配层 | 凭证桥接/产物扫描/版本守卫/doctor 诊断 |
+| `tools/` | 自研 | credential-collector 引导页 + 截图资产 |
+| `apps/config` | 上游样例 | **真实 catalog.json / credentials.json 已 gitignore，仅本机存在** |
+
+## 公开边界声明
+
+- `family/apps.py` 为真实运行注册表，**含真实应用标识（appId 等）**——按"内部工具"策略保留；
+  如需将本仓公开，须先脱敏该文件并清理 git 历史（appId 非凭证，泄露风险为业务标识级）。
+- 真实凭证仅存仓外 `~/.store-publisher/.env`；仓内所有示例值为虚构 DEMO。
+- 审计记录见 `docs/ROUND2_AUDIT.md`。
