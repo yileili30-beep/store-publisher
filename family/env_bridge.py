@@ -33,13 +33,49 @@ def load_env(path: Path = ENV_PATH) -> Dict[str, str]:
     return env
 
 
+# 应用级公开 ID（collector「应用信息」面板采集）：env KEY → (store, stores 字段)
+APP_LEVEL_ENV = {
+    "HUAWEI_APP_ID": ("huawei", "app_id"),
+    "HONOR_APP_ID": ("honor", "app_id"),
+    "QQ_APP_ID": ("qq", "app_id"),
+    "VIVO_OBJECT_ID": ("vivo", "object_id"),
+    "APPLE_APP_ID": ("apple", "app_id"),
+}
+
+
+def merged_family_apps(env: Dict[str, str]) -> Dict[str, dict]:
+    """FAMILY_APPS + .env 应用级 ID 合成：只补注册表空缺，不覆盖已核实值。
+
+    APP_PACKAGE 定位目标应用（须已在 family/apps.py 注册——新应用接入仍需加一行
+    注册条目，本函数不动态建应用）；未匹配/未填 APP_PACKAGE 时原样返回。
+    """
+    apps = {k: dict(v, stores={sk: dict(sv) for sk, sv in v.get("stores", {}).items()})
+            for k, v in FAMILY_APPS.items()}
+    pkg = (env.get("APP_PACKAGE") or "").strip()
+    if not pkg:
+        return apps
+    target = next((a for a in apps.values() if a["package"] == pkg), None)
+    if target is None:
+        return apps
+    for env_key, (store, field) in APP_LEVEL_ENV.items():
+        val = (env.get(env_key) or "").strip()
+        if val and not target["stores"].get(store, {}).get(field):
+            target["stores"].setdefault(store, {})[field] = val
+    return apps
+
+
 def build_credentials(env: Dict[str, str]) -> Dict[str, dict]:
-    """按 hub example.credentials.json 的结构，为家族全部 App 生成凭证。"""
+    """按 hub example.credentials.json 的结构，为家族全部 App 生成凭证。
+
+    应用清单 = FAMILY_APPS ∪ .env 应用级 ID 补充（merged_family_apps，只补缺不覆盖）。
+    """
     def need(key: str) -> str:
         v = env.get(key, "")
         if not v:
             raise KeyError(f".env 缺字段: {key}")
         return v
+
+    family_apps = merged_family_apps(env)
 
     creds: Dict[str, dict] = {"huawei": {"apps": {}}, "honor": {"apps": {}},
                               "oppo": {"apps": {}}, "vivo": {"apps": {}},
@@ -48,7 +84,7 @@ def build_credentials(env: Dict[str, str]) -> Dict[str, dict]:
     # 宽松构建：APPLE_KEY_ID 缺席时跳过（Apple 处于配置中途不影响安卓六店））
     if env.get("APPLE_KEY_ID"):
         apple_apps = {}
-        for app in FAMILY_APPS.values():
+        for app in family_apps.values():
             aid = (app.get("stores", {}).get("apple") or {}).get("app_id", "")
             if aid:
                 apple_apps[app["package"]] = int(aid) if str(aid).isdigit() else aid
@@ -61,20 +97,17 @@ def build_credentials(env: Dict[str, str]) -> Dict[str, dict]:
             },
             "apps": apple_apps,
         }
-    for app in FAMILY_APPS.values():
+    for app in family_apps.values():
         pkg = app["package"]
         sid = app["stores"]
-        # 华为/应用宝凭证含应用级 app_id：无 ID 的应用跳过该店条目（新 App 接入中途
-        # 不阻塞其他店；适配器按包名取凭证，缺条目=该店不可用而非报错）
-        huawei_id = (sid.get("huawei") or {}).get("app_id", "")
-        if huawei_id:
-            creds["huawei"]["apps"][pkg] = {
-                "client_id": need("HUAWEI_CLIENT_ID"),
-                "client_secret": need("HUAWEI_CLIENT_SECRET"),
-                "app_id": huawei_id,
-            }
-        # 荣耀/OPPO/vivo/小米为账号级凭证：适配器按包名自动解析应用（honor._get_app_id
-        # 实锤），无需应用级 ID，无条件生成
+        # 华为/荣耀/OPPO/vivo/小米五店均为账号级凭证：适配器按包名自动解析应用
+        # （huawei.py:221-226 / honor._get_app_id 实锤），无条件生成。
+        # 华为条目里的 app_id 仅鸿蒙包查询用（huawei.py:235），安卓链路不需要。
+        creds["huawei"]["apps"][pkg] = {
+            "client_id": need("HUAWEI_CLIENT_ID"),
+            "client_secret": need("HUAWEI_CLIENT_SECRET"),
+            "app_id": (sid.get("huawei") or {}).get("app_id", ""),
+        }
         creds["honor"]["apps"][pkg] = {
             "client_id": need("HONOR_CLIENT_ID"),
             "client_secret": need("HONOR_CLIENT_SECRET"),

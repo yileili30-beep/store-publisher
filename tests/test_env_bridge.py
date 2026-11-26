@@ -58,12 +58,13 @@ def test_apple_section_account_level():
 
 
 def test_app_without_store_ids_skipped_not_crash():
-    """无各店 appId 的新应用（示例应用）：华为/应用宝条目跳过，账号级四店照出。"""
+    """无各店 appId 的新应用（示例应用）：仅应用宝跳过（其 API 必须要 app_id），
+    其余五店账号级凭证照出（华为/荣耀适配器按包名自动解析应用）。"""
     creds = build_credentials(fake_env())
     wcz = "com.example.growth"
-    assert wcz not in creds["huawei"]["apps"]      # 无 app_id → 跳过
-    assert wcz not in creds["qq"].get("apps", {})  # 无 app_id → 跳过
-    assert wcz in creds["honor"]["apps"]           # 账号级 → 无条件生成
+    assert wcz not in creds["qq"].get("apps", {})   # 应用宝 API 必须要 app_id → 跳过
+    assert creds["huawei"]["apps"][wcz]["app_id"] == ""  # 华为条目照出，app_id 仅鸿蒙用
+    assert wcz in creds["honor"]["apps"]
     assert wcz in creds["oppo"]["apps"]
     assert wcz in creds["vivo"]["apps"]
     assert wcz in creds["xiaomi"]["apps"]
@@ -75,3 +76,25 @@ def test_no_secret_in_registered_apps_py():
     import family.apps as src
     code = open(src.__file__, encoding="utf-8").read()
     assert not re.search(r"[0-9a-f]{64}", code), "apps.py 疑似包含 64 位 hex（secret 形态）"
+
+
+def test_app_level_env_ids_fill_gaps_only():
+    """collector「应用信息」面板采集的 ID：补注册表空缺（示例应用应用宝），不覆盖已核实值（示例应用）。"""
+    env = fake_env()
+    env.update({"APP_PACKAGE": "com.example.growth", "QQ_APP_ID": "999888777"})
+    creds = build_credentials(env)
+    assert creds["qq"]["apps"]["com.example.growth"] == "999888777"   # 补缺生效
+    assert creds["qq"]["apps"]["com.example.invoice"] == "1234567890"  # 他应用不受影响
+
+    env2 = fake_env()
+    env2.update({"APP_PACKAGE": "com.example.invoice", "QQ_APP_ID": "000000000"})
+    creds2 = build_credentials(env2)
+    assert creds2["qq"]["apps"]["com.example.invoice"] == "1234567890"  # 不覆盖已核实值
+
+
+def test_app_level_env_without_package_noop():
+    """只填 ID 不填包名：无法定位应用，原样返回（不错误注入）。"""
+    env = fake_env()
+    env["QQ_APP_ID"] = "999888777"
+    creds = build_credentials(env)
+    assert "com.example.growth" not in creds["qq"].get("apps", {})
