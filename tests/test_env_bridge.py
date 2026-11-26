@@ -57,17 +57,18 @@ def test_apple_section_account_level():
     assert set(a["apps"].keys()) == expect
 
 
-def test_app_without_store_ids_skipped_not_crash():
-    """无各店 appId 的新应用（示例应用）：仅应用宝跳过（其 API 必须要 app_id），
+def test_app_without_qq_id_skipped_not_crash(monkeypatch):
+    """无应用宝 appId 的应用：仅应用宝条目跳过（其 API 必须要 app_id），
     其余五店账号级凭证照出（华为/荣耀适配器按包名自动解析应用）。"""
-    creds = build_credentials(fake_env())
-    wcz = "com.example.growth"
-    assert wcz not in creds["qq"].get("apps", {})   # 应用宝 API 必须要 app_id → 跳过
-    assert creds["huawei"]["apps"][wcz]["app_id"] == ""  # 华为条目照出，app_id 仅鸿蒙用
-    assert wcz in creds["honor"]["apps"]
-    assert wcz in creds["oppo"]["apps"]
-    assert wcz in creds["vivo"]["apps"]
-    assert wcz in creds["xiaomi"]["apps"]
+    import family.env_bridge as eb
+    fake_apps = {"demo": {"name": "演示", "package": "com.demo.app",
+                          "repo": "", "dist": "", "stores": {}}}
+    monkeypatch.setattr(eb, "FAMILY_APPS", fake_apps)
+    creds = eb.build_credentials(fake_env())
+    assert "com.demo.app" not in creds["qq"].get("apps", {})   # 应用宝必须要 app_id → 跳过
+    assert creds["huawei"]["apps"]["com.demo.app"]["app_id"] == ""  # 华为条目照出，app_id 仅鸿蒙用
+    for s in ("honor", "oppo", "vivo", "xiaomi"):
+        assert "com.demo.app" in creds[s]["apps"]
 
 
 def test_no_secret_in_registered_apps_py():
@@ -79,22 +80,23 @@ def test_no_secret_in_registered_apps_py():
 
 
 def test_app_level_env_ids_fill_gaps_only():
-    """collector「应用信息」面板采集的 ID：补注册表空缺（示例应用应用宝），不覆盖已核实值（示例应用）。"""
+    """collector「应用信息」面板采集的 ID：补注册表空缺，不覆盖已核实值。"""
     env = fake_env()
-    env.update({"APP_PACKAGE": "com.example.growth", "QQ_APP_ID": "999888777"})
+    # 示例应用华为 app_id 注册表为空 → env 补缺生效（华为条目 app_id 字段）
+    env.update({"APP_PACKAGE": "com.example.growth", "HUAWEI_APP_ID": "2099999999"})
     creds = build_credentials(env)
-    assert creds["qq"]["apps"]["com.example.growth"] == "999888777"   # 补缺生效
-    assert creds["qq"]["apps"]["com.example.invoice"] == "1234567890"  # 他应用不受影响
+    assert creds["huawei"]["apps"]["com.example.growth"]["app_id"] == "2099999999"
 
+    # 示例应用应用宝已核实 1234567890 → env 错值不覆盖
     env2 = fake_env()
     env2.update({"APP_PACKAGE": "com.example.invoice", "QQ_APP_ID": "000000000"})
     creds2 = build_credentials(env2)
-    assert creds2["qq"]["apps"]["com.example.invoice"] == "1234567890"  # 不覆盖已核实值
+    assert creds2["qq"]["apps"]["com.example.invoice"] == "1234567890"
 
 
 def test_app_level_env_without_package_noop():
     """只填 ID 不填包名：无法定位应用，原样返回（不错误注入）。"""
     env = fake_env()
-    env["QQ_APP_ID"] = "999888777"
+    env["HUAWEI_APP_ID"] = "2099999999"
     creds = build_credentials(env)
-    assert "com.example.growth" not in creds["qq"].get("apps", {})
+    assert creds["huawei"]["apps"]["com.example.growth"]["app_id"] == ""

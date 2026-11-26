@@ -30,9 +30,11 @@ FAMILY_APPS = {
         "package": "com.example.growth",
         "repo": os.path.expanduser("~/Documents/Projects/demo-repo"),
         "dist": "dist/android",
-        # 各店 appId 未收集——适配器按包名自动解析（honor._get_app_id 实锤），
-        # 收集到公开 ID 后照 demoapp 结构补录即可
-        "stores": {},
+        # 各店 appId：应用宝 2026-11-26 用户提供（应用首页实查）；华为/荣耀/vivo 适配器
+        # 按包名自动解析无需登记，收集到其他公开 ID 后照 demoapp 结构补录
+        "stores": {
+            "qq": {"app_id": "1234567891"},
+        },
     },
     # 示例应用/示例应用：接入时照 demoapp 结构补条目（P2）
 }
