@@ -223,6 +223,84 @@ def cmd_builds(args) -> int:
     return 0
 
 
+def cmd_release(args) -> int:
+    """最小真实发布闭环：create 建任务 / submit 受控提审 / status 三证链回查 / list 任务列表。"""
+    import json as _json
+    from .model import load_registry
+    from .artifacts import load_artifacts, store_for_channel
+    from .release import (ReleaseError, create_task, list_tasks,
+                          query_task_status, submit_task)
+    app = get_app(args.app)
+    try:
+        creds = load_credentials(str(CREDENTIALS_PATH))
+    except Exception as e:  # noqa: BLE001
+        print(f"❌ 凭证未配置（先跑 family sync-credentials）：{e}")
+        return 1
+    try:
+        reg = load_registry()
+    except FileNotFoundError as e:
+        print(f"❌ {e}")
+        return 1
+
+    if args.action == "create":
+        from .artifacts import ARTIFACTS_PATH
+        arts = [a for a in load_artifacts(ARTIFACTS_PATH)
+                if a.package_identifier == app["package"]]
+        if args.artifact_id:
+            arts = [a for a in arts if a.artifact_id == args.artifact_id]
+        else:  # 自动选：渠道映射到目标店的最新包
+            arts = [a for a in arts if store_for_channel(a.channel or None) == args.store]
+            arts.sort(key=lambda a: int(a.build_number or 0), reverse=True)
+            arts = arts[:1]
+        if not arts:
+            print(f"❌ 无可选产物（app={args.app} store={args.store}）——先 family artifacts scan --dist <目录> --apply")
+            return 1
+        task, item, recon = create_task(reg, args.app, app, args.store, arts[0],
+                                        app.get("repo", ""), allow_no_ledger=args.no_ledger)
+        print(f"✅ 任务已创建：{task.task_id}")
+        print(f"  产物 {arts[0].artifact_id}（{recon['reason']}）")
+        print(f"  下一步：family release submit --task {task.task_id} --notes \"更新说明\"（先 --dry-run 验证）")
+        return 0
+    if args.action == "submit":
+        out = submit_task(reg, args.task, creds, app, dry_run=args.dry_run,
+                          allow_unverified=args.allow_unverified,
+                          allow_no_ledger=args.no_ledger, notes=args.notes or "")
+        tag = "DRY-RUN " if out["dry_run"] else ""
+        print(f"{tag}{'✅' if out['ok'] else '❌'} [{out['store']}] {out['message']}"
+              + (f"（单号 {out['remote_reference']}）" if out["remote_reference"] else ""))
+        print(f"  守卫：{out['guard']}")
+        if out.get("ledger_writeback"):
+            print(f"  台账回写：store_status=已提审（{out['ledger_writeback']}）")
+        return 0 if out["ok"] else 2
+    if args.action == "status":
+        out = query_task_status(reg, args.task, creds)
+        if args.json:
+            print(_json.dumps(out, ensure_ascii=False, indent=2))
+            return 0
+        print(f"任务 {out['task_id']}（{out['store']}）：父状态={out['task_status']} 子状态={out['item_status']}")
+        print(f"  审核：{out['raw_state']}（归一化 {out['normalized']}）{('——' + out['reason']) if out['reason'] else ''}")
+        ev = out["evidence"]
+        print(f"  三证链：①单号 {ev['1_submit_ref'][:60]}")
+        print(f"          ②审核 {ev['2_review_state']}")
+        print(f"          ③上架 {ev['3_code_live']}")
+        if not out["event_recorded"]:
+            print("  （今日同状态已记录，ReviewEvent 未重复落盘）")
+        return 0
+    # list
+    rows = list_tasks(reg)
+    if args.json:
+        print(_json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    if not rows:
+        print("（无发布任务）")
+        return 0
+    for r in rows:
+        print(f"{r['task_id']}  [{r['status']}]  {r['name']}  {r['created_at']}")
+        for it in r["items"]:
+            print(f"    └ {it['store']}: {it['status']}" + (f"（远端 {it['remote']}）" if it['remote'] else ""))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="family", description="家族适配层：凭证桥接/产物扫描/版本守卫")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -273,6 +351,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--apply", action="store_true", help="实际写入 registry.json（默认仅预览）")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_migrate)
+
+    r = sub.add_parser("release", help="最小发布闭环：create/submit/status/list（荣耀首发，受控真实提审）")
+    r.add_argument("action", choices=["create", "submit", "status", "list"])
+    r.add_argument("--task", default="", help="任务 ID（submit/status 必填）")
+    r.add_argument("--app", default="demoapp")
+    r.add_argument("--store", default="honor", help="目标市场（最小闭环默认 honor）")
+    r.add_argument("--artifact-id", default="", help="指定产物（缺省自动选该店渠道最新包）")
+    r.add_argument("--notes", default="", help="更新说明（submit 时传）")
+    r.add_argument("--dry-run", action="store_true", help="submit 仅验证，零落盘零提交")
+    r.add_argument("--allow-unverified", action="store_true", help="guard 人工豁免（查询失败的店不参与比对，留痕）")
+    r.add_argument("--no-ledger", action="store_true", help="台账缺失/无行时人工豁免（sha256 不一致不可豁免）")
+    r.add_argument("--json", action="store_true")
+    r.set_defaults(func=cmd_release)
     return p
 
 

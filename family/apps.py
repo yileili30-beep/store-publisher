@@ -25,7 +25,16 @@ FAMILY_APPS = {
             "apple": {"app_id": "1234567890"},
         },
     },
-    # 示例应用/示例应用/示例应用：接入时照 demoapp 结构补条目（P2）
+    "demoapp": {
+        "name": "示例应用",
+        "package": "com.example.growth",
+        "repo": os.path.expanduser("~/Documents/Projects/demo-repo"),
+        "dist": "dist/android",
+        # 各店 appId 未收集——适配器按包名自动解析（honor._get_app_id 实锤），
+        # 收集到公开 ID 后照 demoapp 结构补录即可
+        "stores": {},
+    },
+    # 示例应用/示例应用：接入时照 demoapp 结构补条目（P2）
 }
 
 

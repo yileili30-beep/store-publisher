@@ -64,11 +64,17 @@ def build_credentials(env: Dict[str, str]) -> Dict[str, dict]:
     for app in FAMILY_APPS.values():
         pkg = app["package"]
         sid = app["stores"]
-        creds["huawei"]["apps"][pkg] = {
-            "client_id": need("HUAWEI_CLIENT_ID"),
-            "client_secret": need("HUAWEI_CLIENT_SECRET"),
-            "app_id": sid["huawei"]["app_id"],
-        }
+        # 华为/应用宝凭证含应用级 app_id：无 ID 的应用跳过该店条目（新 App 接入中途
+        # 不阻塞其他店；适配器按包名取凭证，缺条目=该店不可用而非报错）
+        huawei_id = (sid.get("huawei") or {}).get("app_id", "")
+        if huawei_id:
+            creds["huawei"]["apps"][pkg] = {
+                "client_id": need("HUAWEI_CLIENT_ID"),
+                "client_secret": need("HUAWEI_CLIENT_SECRET"),
+                "app_id": huawei_id,
+            }
+        # 荣耀/OPPO/vivo/小米为账号级凭证：适配器按包名自动解析应用（honor._get_app_id
+        # 实锤），无需应用级 ID，无条件生成
         creds["honor"]["apps"][pkg] = {
             "client_id": need("HONOR_CLIENT_ID"),
             "client_secret": need("HONOR_CLIENT_SECRET"),
@@ -86,9 +92,11 @@ def build_credentials(env: Dict[str, str]) -> Dict[str, dict]:
             "password": need("XIAOMI_PRIVATE_KEY"),
             "public_key": os.path.expanduser(need("XIAOMI_PUBLIC_CER")),
         }
-        creds["qq"].setdefault("user_id", need("YYB_USER_ID"))
-        creds["qq"].setdefault("access_secret", need("YYB_ACCESS_SECRET"))
-        creds["qq"].setdefault("apps", {})[pkg] = sid["qq"]["app_id"]
+        qq_id = (sid.get("qq") or {}).get("app_id", "")
+        if qq_id:
+            creds["qq"].setdefault("user_id", need("YYB_USER_ID"))
+            creds["qq"].setdefault("access_secret", need("YYB_ACCESS_SECRET"))
+            creds["qq"].setdefault("apps", {})[pkg] = qq_id
     return creds
 
 

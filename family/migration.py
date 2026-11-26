@@ -21,6 +21,7 @@ from .model import (
     REGISTRY_PATH, Registry, StoreId, CREDENTIAL_SCOPE,
     CredentialAccount, PlatformApp, Product, StoreApp,
 )
+from .model import ENTITY_FIELDS as ENTITY_CLS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = REPO_ROOT / "apps" / "catalog.json"
@@ -101,11 +102,29 @@ def build_registry_from_sources(catalog_path: Path = CATALOG_PATH) -> Registry:
 def migrate(dry_run: bool = True, catalog_path: Path = CATALOG_PATH,
             out_path: Path = REGISTRY_PATH) -> Dict:
     reg = build_registry_from_sources(catalog_path)
+    # 重迁移保护：配置实体（产品/应用/市场/凭证引用）由源头重建，
+    # 运行时实体（产物/任务/子任务/事件）从既有 registry 原样保留——
+    # 否则一次 migrate --apply 就会清空发布历史（踩过 catalog 覆盖事故的同类坑）。
+    preserved = {"artifacts": 0, "release_tasks": 0, "release_items": 0,
+                 "review_events": 0, "publish_events": 0}
+    out = Path(out_path)
+    if out.is_file():
+        try:
+            old = json.loads(out.read_text(encoding="utf-8"))
+            for key in preserved:
+                getattr(reg, key).extend(
+                    ENTITY_CLS[key](**{k: v for k, v in it.items()
+                                       if k in ENTITY_CLS[key].__dataclass_fields__})
+                    for it in old.get(key, []))
+                preserved[key] = len(old.get(key, []))
+        except (json.JSONDecodeError, TypeError, KeyError):
+            pass  # 旧文件损坏时按全新迁移（下方备份仍保留原文件）
     preview = {
         "products": len(reg.products),
         "platform_apps": len(reg.platform_apps),
         "store_apps": len(reg.store_apps),
         "credential_accounts": len(reg.credential_accounts),
+        "preserved_runtime": preserved,
         "store_app 详情": [
             f"{s.store_app_id}: {s.store_id} ext={s.external_app_id or '-'} ({s.status})"
             for s in reg.store_apps
@@ -115,7 +134,6 @@ def migrate(dry_run: bool = True, catalog_path: Path = CATALOG_PATH,
     }
     reg.validate()   # 引用完整性先验（失败即抛 ModelError，不落盘）
     if not dry_run:
-        out = Path(out_path)
         if out.is_file():
             bak = out.with_suffix(BACKUP_SUFFIX + datetime.now().strftime(".%Y%m%d%H%M%S"))
             shutil.copy2(out, bak)

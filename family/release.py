@@ -1,0 +1,352 @@
+# -*- coding: utf-8 -*-
+"""最小真实发布闭环（2026-11-26 拍板：荣耀首发 / 受控真实提审）。
+
+业务链路（每步落盘，三证链可回查）：
+  create  选产物建任务：artifact 登记核验（sha256 对账 build-log）+ 落 ReleaseTask/Item/PublishEvent(precheck)
+  submit  受控提审：重复提交硬阻断 → sha256 复核 → guard 强制前置（fail-closed）
+          → 适配器 publish → PublishEvent(submit) → 台账回写 store_status=已提审
+  status  状态回查：query_status → ReviewEvent 落盘（去重）→ 三证链判定（单号/审核态/线上 code 翻转）
+
+设计约束：
+- 父任务状态 = derive_task_status(子任务) 纯函数（D-1 拍板：单一出处，禁止各处私算）
+- 台账（各仓 build-log.jsonl）是「包」的账；registry 是「次」的账；桥 = sha256 + store_status 回写
+- 真实凭证零落盘；事件/结果只记商店返回文本与单号
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from app_store.models import AuditState, Release
+from app_store.registry import get_adapter
+
+from .guard import guard as run_guard
+from .model import (
+    Artifact, PublishEvent, ReleaseItem, ReleaseTask, Registry, ReviewEvent,
+    load_registry, save_registry,
+)
+
+# ---- 状态口径（D-1：父=子的纯函数） ----
+
+ITEM_OK = {"submitted", "published"}          # 子任务成功终态（提审受理/已上架）
+ITEM_BAD = {"submit_failed", "failed", "cancelled"}
+ITEM_OPEN = {"ready", "running"}
+
+# AuditState → ReviewEvent 归一化状态（原始状态另存 raw_state，双保留）
+STATE_NORMALIZE = {
+    AuditState.DRAFT.value: "not_submitted",
+    AuditState.SUBMITTED.value: "processing",
+    AuditState.REVIEWING.value: "in_review",
+    AuditState.PENDING.value: "approved",
+    AuditState.REJECTED.value: "rejected",
+    AuditState.PUBLISHED.value: "published",
+    AuditState.UNKNOWN.value: "unknown",
+}
+
+
+def derive_task_status(items: List[ReleaseItem]) -> str:
+    """父任务状态推导（D-1 唯一实现处）：任何时刻可从头重算，禁止独立赋值。"""
+    if not items:
+        return "draft"
+    states = [i.status for i in items]
+    if all(s == "ready" for s in states):
+        return "ready"
+    if any(s in ITEM_OPEN for s in states):
+        # 已有子任务出结果、还有没跑完的 → running
+        return "running"
+    ok = sum(1 for s in states if s in ITEM_OK)
+    bad = sum(1 for s in states if s in ITEM_BAD)
+    if ok and bad:
+        return "partially_succeeded"
+    if ok:
+        return "succeeded"
+    return "failed"
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class ReleaseError(ValueError):
+    pass
+
+
+# ---- 台账（build-log.jsonl）对账与回写 ----
+
+def _ledger_path(repo: str) -> Path:
+    return Path(os.path.expanduser(repo)) / "build-log.jsonl"
+
+
+def _ledger_rows(repo: str) -> List[Dict]:
+    p = _ledger_path(repo)
+    if not p.is_file():
+        return []
+    rows = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return rows
+
+
+def _match_ledger_row(rows: List[Dict], art: Artifact) -> Optional[Dict]:
+    """按 渠道+版本+code 匹配台账行；多行（重打包）优先产物文件名一致，其次最新时间。"""
+    cands = [r for r in rows
+             if r.get("platform") == "android"
+             and r.get("channel") == art.channel
+             and r.get("version") == art.version
+             and str(r.get("code")) == str(art.build_number)]
+    if not cands:
+        return None
+    fname = Path(art.file_path).name
+    named = [r for r in cands if Path(r.get("artifact", "")).name == fname]
+    pick = named or cands
+    return sorted(pick, key=lambda r: r.get("time", ""))[-1]
+
+
+def reconcile_artifact(art: Artifact, repo: str, allow_no_ledger: bool = False) -> Dict[str, Any]:
+    """产物可信度对账：文件存在 → sha256 计算 → 台账行比对。
+
+    硬阻断（不可豁免）：文件不存在 / 台账 sha256 与文件不一致（包被换过）。
+    可豁免（--no-ledger，事件留痕）：台账文件缺失 / 台账无匹配行。
+    """
+    if not art.file_path or not os.path.isfile(art.file_path):
+        return {"ok": False, "hard": True, "sha256": "",
+                "reason": f"产物文件不存在: {art.file_path}"}
+    sha = _sha256(art.file_path)
+    rows = _ledger_rows(repo)
+    if not rows:
+        ok = allow_no_ledger
+        return {"ok": ok, "hard": not ok, "sha256": sha,
+                "reason": f"台账缺失（{ _ledger_path(repo) }）" + ("，已豁免" if ok else "，--no-ledger 可豁免")}
+    row = _match_ledger_row(rows, art)
+    if row is None:
+        ok = allow_no_ledger
+        return {"ok": ok, "hard": not ok, "sha256": sha,
+                "reason": f"台账无匹配行（{art.channel}/{art.version}+{art.build_number}）" + ("，已豁免" if ok else "，--no-ledger 可豁免")}
+    if row.get("sha256") and row["sha256"] != sha:
+        return {"ok": False, "hard": True, "sha256": sha, "ledger_row": row,
+                "reason": f"sha256 不一致：文件 {sha[:12]}… ≠ 台账 {row['sha256'][:12]}…（包被替换过，禁止发布）"}
+    return {"ok": True, "hard": False, "sha256": sha, "ledger_row": row, "reason": "台账对账通过"}
+
+
+def writeback_store_status(repo: str, art: Artifact, status: str) -> str:
+    """发布结果回写台账 store_status（幂等：已是目标值则跳过）。返回 updated/noop/no_ledger/no_row。"""
+    p = _ledger_path(repo)
+    if not p.is_file():
+        return "no_ledger"
+    lines = p.read_text(encoding="utf-8").splitlines()
+    rows = []
+    for line in lines:
+        line_s = line.strip()
+        rows.append(json.loads(line_s) if line_s else None)
+    fname = Path(art.file_path).name
+    best_idx, best_time = -1, ""
+    for i, r in enumerate(rows):
+        if not r or r.get("platform") != "android":
+            continue
+        if not (r.get("channel") == art.channel and r.get("version") == art.version
+                and str(r.get("code")) == str(art.build_number)):
+            continue
+        if Path(r.get("artifact", "")).name == fname:
+            best_idx = i
+            break
+        if r.get("time", "") >= best_time:
+            best_idx, best_time = i, r.get("time", "")
+    if best_idx < 0:
+        return "no_row"
+    if rows[best_idx].get("store_status") == status:
+        return "noop"
+    rows[best_idx]["store_status"] = status
+    out = "\n".join(json.dumps(r, ensure_ascii=False) if r is not None else lines[i]
+                    for i, r in enumerate(rows)) + "\n"
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(out, encoding="utf-8")
+    os.replace(tmp, p)
+    return "updated"
+
+
+# ---- 任务操作 ----
+
+def _find_task(reg: Registry, task_id: str) -> Tuple[ReleaseTask, List[ReleaseItem]]:
+    task = next((t for t in reg.release_tasks if t.task_id == task_id), None)
+    if not task:
+        raise ReleaseError(f"任务不存在: {task_id}")
+    items = [i for i in reg.release_items if i.task_id == task_id]
+    return task, items
+
+
+def _artifact_from_reg(reg: Registry, artifact_id: str) -> Artifact:
+    art = next((a for a in reg.artifacts if a.artifact_id == artifact_id), None)
+    if not art:
+        raise ReleaseError(f"registry 无产物: {artifact_id}（先 family artifacts scan --apply）")
+    return art
+
+
+def _event(reg: Registry, item_id: str, action: str, result: str) -> None:
+    reg.publish_events.append(PublishEvent(
+        publish_event_id=f"pe-{datetime.now().strftime('%Y%m%d%H%M%S%f')}-{action}",
+        release_item_id=item_id, action=action, result=result[:300], occurred_at=_now()))
+
+
+def create_task(reg: Registry, app_key: str, app: Dict, store: str,
+                artifact: Artifact, repo: str,
+                allow_no_ledger: bool = False) -> Tuple[ReleaseTask, ReleaseItem, Dict]:
+    """建任务：产物对账（硬阻断不落任何记录）→ Task/Item/Artifact 入 registry → PublishEvent(precheck)。"""
+    recon = reconcile_artifact(artifact, repo, allow_no_ledger=allow_no_ledger)
+    if not recon["ok"]:
+        raise ReleaseError(f"产物核验未过：{recon['reason']}")
+    store_app_id = f"{app_key}-{store}"
+    if not any(s.store_app_id == store_app_id for s in reg.store_apps):
+        raise ReleaseError(f"registry 无市场应用 {store_app_id}（先补 family/apps.py 并 migrate-catalog --apply）")
+    # 产物 upsert 进 registry（ReleaseItem.artifact_id 引用完整性要求）
+    reg.artifacts = [a for a in reg.artifacts if a.artifact_id != artifact.artifact_id] + [artifact]
+    now = datetime.now().strftime("%Y%m%d%H%M%S")
+    task = ReleaseTask(
+        task_id=f"rt-{app_key}-{store}-{now}", product_id=app_key,
+        task_name=f"{app['name']} {artifact.version}+{artifact.build_number} → {store}",
+        status="ready", created_at=_now(), created_by="family-cli")
+    item = ReleaseItem(
+        release_item_id=f"ri-{app_key}-{store}-{now}", task_id=task.task_id,
+        store_app_id=store_app_id, artifact_id=artifact.artifact_id,
+        status="ready", started_at=_now())
+    reg.release_tasks.append(task)
+    reg.release_items.append(item)
+    _event(reg, item.release_item_id, "precheck",
+           f"{recon['reason']}；sha256={recon['sha256'][:16]}…")
+    task.status = derive_task_status([item])
+    save_registry(reg)
+    return task, item, recon
+
+
+def submit_task(reg: Registry, task_id: str, creds: Dict, app: Dict,
+                store_creds_check: bool = True, dry_run: bool = False,
+                allow_unverified: bool = False, allow_no_ledger: bool = False,
+                notes: str = "") -> Dict[str, Any]:
+    """受控提审。重复提交硬阻断；dry_run 纯验证零落盘。"""
+    task, items = _find_task(reg, task_id)
+    if len(items) != 1:
+        raise ReleaseError(f"最小闭环仅支持单市场任务（当前 {len(items)} 个子任务）")
+    item = items[0]
+    if item.status in ITEM_OK:
+        raise ReleaseError(f"重复提交拦截：子任务已是 {item.status}（提审单号见 PublishEvent），禁止重复提交")
+    if item.status not in ITEM_OPEN | {"submit_failed"}:
+        raise ReleaseError(f"子任务状态 {item.status} 不可提交")
+    art = _artifact_from_reg(reg, item.artifact_id)
+    store = item.store_app_id.rsplit("-", 1)[-1]
+    repo = app.get("repo", "")
+
+    # 提交前复核：sha256 对账（防 create 后包被替换）+ guard 强制前置（fail-closed）
+    recon = reconcile_artifact(art, repo, allow_no_ledger=allow_no_ledger)
+    if not recon["ok"]:
+        raise ReleaseError(f"提交前复核未过：{recon['reason']}")
+    g = run_guard(creds, art.package_identifier, int(art.build_number),
+                  allow_unverified=allow_unverified)
+    if not g["ok"]:
+        raise ReleaseError(f"版本守卫拦截：{g['message']}")
+
+    adapter = get_adapter(store, creds)
+    problems = adapter.check()
+    if problems:
+        raise ReleaseError(f"凭证校验未过：{'；'.join(problems)}")
+    release = Release(
+        package_name=art.package_identifier, version_name=art.version,
+        version_code=int(art.build_number), apk_path=art.file_path,
+        release_notes=notes or task.task_name)
+    res = adapter.publish(release, dry_run=dry_run)
+    out = {"task_id": task_id, "store": store, "dry_run": dry_run,
+           "ok": bool(res.ok), "message": res.message,
+           "remote_reference": res.remote_reference, "state": res.state.value,
+           "guard": g["message"]}
+    if dry_run:
+        return out
+
+    item.started_at = item.started_at or _now()
+    item.completed_at = _now()
+    item.remote_status = res.state.value
+    item.status = "submitted" if res.ok else "submit_failed"
+    _event(reg, item.release_item_id, "submit",
+           f"{'OK' if res.ok else 'FAIL'} {res.message} ref={res.remote_reference}")
+    if g["unverified"]:
+        _event(reg, item.release_item_id, "precheck",
+               f"guard 人工豁免（查询失败未参与比对）: {','.join(g['unverified'])}")
+    if res.ok:
+        wb = writeback_store_status(repo, art, "已提审")
+        _event(reg, item.release_item_id, "ledger_writeback", f"store_status=已提审 ({wb})")
+        out["ledger_writeback"] = wb
+    task.status = derive_task_status(items)
+    save_registry(reg)
+    return out
+
+
+def query_task_status(reg: Registry, task_id: str, creds: Dict) -> Dict[str, Any]:
+    """状态回查：ReviewEvent 落盘（去重键=item+raw_state+日期）+ 三证链判定。"""
+    task, items = _find_task(reg, task_id)
+    item = items[0]
+    art = _artifact_from_reg(reg, item.artifact_id)
+    store = item.store_app_id.rsplit("-", 1)[-1]
+    adapter = get_adapter(store, creds)
+    st = adapter.query_status(art.package_identifier)
+
+    raw = st.state.value
+    today = datetime.now().strftime("%Y-%m-%d")
+    dup = any(e.release_item_id == item.release_item_id and e.raw_state == raw
+              and e.occurred_at.startswith(today) for e in reg.review_events)
+    reason = st.audit_note or st.review_message or ("市场接口未提供" if st.state == AuditState.REJECTED else "")
+    if not dup:
+        reg.review_events.append(ReviewEvent(
+            review_event_id=f"re-{datetime.now().strftime('%Y%m%d%H%M%S%f')}",
+            release_item_id=item.release_item_id,
+            status=STATE_NORMALIZE.get(raw, "unknown"), reason=reason,
+            reason_source="api", raw_state=raw, occurred_at=_now()))
+
+    # 三证链：①提审单号 ②审核状态 ③线上 code 翻转
+    ref = next((e.result for e in reg.publish_events
+                if e.release_item_id == item.release_item_id and e.action == "submit"), "")
+    code_live = int(art.build_number) in (st.live_version_codes or [])
+    if code_live and item.status != "published":
+        item.status = "published"
+        task.status = derive_task_status(items)
+    item.remote_status = raw
+    save_registry(reg)
+    return {
+        "task_id": task_id, "store": store, "task_status": task.status,
+        "item_status": item.status, "raw_state": raw,
+        "normalized": STATE_NORMALIZE.get(raw, "unknown"),
+        "reason": reason, "event_recorded": not dup,
+        "evidence": {
+            "1_submit_ref": ref or "(无提审记录)",
+            "2_review_state": st.audit_note or raw,
+            "3_code_live": f"{'✅ 线上已含' if code_live else '未上架'} code {art.build_number}"
+                           f"（线上: {st.live_version_codes or '-'}）",
+        },
+    }
+
+
+def list_tasks(reg: Registry) -> List[Dict[str, Any]]:
+    out = []
+    for t in reg.release_tasks:
+        items = [i for i in reg.release_items if i.task_id == t.task_id]
+        out.append({
+            "task_id": t.task_id, "name": t.task_name,
+            "status": derive_task_status(items),  # 展示层也走派生函数（D-1）
+            "created_at": t.created_at,
+            "items": [{"id": i.release_item_id, "store": i.store_app_id,
+                       "status": i.status, "remote": i.remote_status} for i in items],
+        })
+    return out

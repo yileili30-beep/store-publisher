@@ -1,0 +1,251 @@
+# -*- coding: utf-8 -*-
+"""最小发布闭环测试：D-1 状态推导 / 台账对账与回写 / 重复提交阻断 / ReviewEvent 去重。
+
+全部本地 mock：不触网、不调真实适配器、不写真实 registry（tmp_path 隔离）。
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import pytest
+
+import family.release as R
+from app_store.models import AuditState, Platform, StoreStatus, SubmitResult
+from family.model import (Artifact, PlatformApp, Product, ReleaseItem,
+                          ReleaseTask, Registry, StoreApp, load_registry)
+
+
+# ---- 夹具 ----
+
+def _mk_registry(tmp_path):
+    return Registry(
+        products=[Product(product_id="app1", name="测试应用")],
+        platform_apps=[PlatformApp(platform_app_id="app1-android", product_id="app1",
+                                   platform="android", package_identifier="com.test.app")],
+        store_apps=[StoreApp(store_app_id="app1-honor", platform_app_id="app1-android",
+                             store_id="honor")],
+    )
+
+
+def _mk_artifact(tmp_path, sha_of_file=True):
+    apk = tmp_path / "测试V1.0.0-honor.apk"
+    apk.write_bytes(b"fake-apk-bytes")
+    return Artifact(
+        artifact_id="app1-honor-12", platform_app_id="app1-android",
+        artifact_type="apk", version="1.0.0", build_number="12",
+        package_identifier="com.test.app", file_path=str(apk),
+        channel="honor", abi="arm64-only", created_at="2026-11-26T00:00:00")
+
+
+def _mk_ledger(tmp_path, art, sha=None, store_status="未上架"):
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    row = {"batch": "b1", "app": "测试", "platform": "android", "channel": "honor",
+           "type": "TEST", "version": art.version, "code": int(art.build_number),
+           "time": "2026-11-26T10:00:00", "artifact": art.file_path,
+           "sha256": sha if sha is not None else R._sha256(art.file_path),
+           "store_status": store_status}
+    (repo / "build-log.jsonl").write_text(
+        json.dumps({"platform": "android", "channel": "huawei", "version": "9.9.9",
+                    "code": 1, "store_status": "已上架"}, ensure_ascii=False) + "\n"
+        + json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    return str(repo)
+
+
+class _FakeAdapter:
+    platform = Platform.HONOR
+
+    def __init__(self, ok=True, state=AuditState.SUBMITTED, live_codes=None):
+        self._ok, self._state, self._live = ok, state, live_codes or [11]
+
+    def check(self):
+        return []
+
+    def publish(self, release, dry_run=False):
+        return SubmitResult(self.platform, self._ok,
+                            "荣耀: 提审成功" if self._ok else "荣耀: 提审失败",
+                            remote_reference="ref-123" if self._ok else "",
+                            state=self._state)
+
+    def query_status(self, pkg):
+        return StoreStatus(Platform.HONOR, pkg, state=self._state,
+                           live_version_codes=self._live, audit_note="审核中")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    """隔离环境：tmp registry + fake 适配器 + 假 guard（默认通过）。"""
+    reg_path = tmp_path / "registry.json"
+    monkeypatch.setattr(R, "save_registry", lambda reg, path=None: _save(reg, reg_path))
+    monkeypatch.setattr(R, "run_guard", lambda *a, **k: {
+        "ok": True, "message": "✅ 通过", "unverified": [], "online_max": 11})
+    fake = _FakeAdapter()
+    monkeypatch.setattr(R, "get_adapter", lambda store, creds: fake)
+    return {"reg": _mk_registry(tmp_path), "tmp": tmp_path, "fake": fake,
+            "reg_path": reg_path}
+
+
+def _save(reg, path):
+    reg.validate()
+    path.write_text(json.dumps(reg.to_dict(), ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+APP = {"name": "测试应用", "package": "com.test.app", "repo": ""}
+
+
+# ---- D-1 父状态推导 ----
+
+def _item(status):
+    return ReleaseItem(release_item_id="ri", task_id="rt", store_app_id="s",
+                       artifact_id="a", status=status)
+
+
+def test_derive_status_d1_table():
+    assert R.derive_task_status([]) == "draft"
+    assert R.derive_task_status([_item("ready")]) == "ready"
+    assert R.derive_task_status([_item("ready"), _item("submitted")]) == "running"
+    assert R.derive_task_status([_item("submitted"), _item("submitted")]) == "succeeded"
+    assert R.derive_task_status([_item("submitted"), _item("submit_failed")]) == "partially_succeeded"
+    assert R.derive_task_status([_item("submit_failed")]) == "failed"
+    assert R.derive_task_status([_item("published"), _item("failed")]) == "partially_succeeded"
+
+
+# ---- 台账对账 ----
+
+def test_reconcile_pass(tmp_path):
+    art = _mk_artifact(tmp_path)
+    repo = _mk_ledger(tmp_path, art)
+    r = R.reconcile_artifact(art, repo)
+    assert r["ok"] is True and "通过" in r["reason"]
+
+
+def test_reconcile_sha_mismatch_hard_block(tmp_path):
+    art = _mk_artifact(tmp_path)
+    repo = _mk_ledger(tmp_path, art, sha="0" * 64)
+    r = R.reconcile_artifact(art, repo, allow_no_ledger=True)  # 豁免也救不了
+    assert r["ok"] is False and r["hard"] is True and "不一致" in r["reason"]
+
+
+def test_reconcile_no_ledger_needs_override(tmp_path):
+    art = _mk_artifact(tmp_path)
+    r = R.reconcile_artifact(art, str(tmp_path / "nowhere"))
+    assert r["ok"] is False
+    r2 = R.reconcile_artifact(art, str(tmp_path / "nowhere"), allow_no_ledger=True)
+    assert r2["ok"] is True and "豁免" in r2["reason"]
+
+
+def test_reconcile_missing_file_blocks(tmp_path):
+    art = _mk_artifact(tmp_path)
+    art = replace(art, file_path=str(tmp_path / "gone.apk"))
+    r = R.reconcile_artifact(art, str(tmp_path), allow_no_ledger=True)
+    assert r["ok"] is False and "不存在" in r["reason"]
+
+
+# ---- 台账回写 ----
+
+def test_writeback_updates_and_idempotent(tmp_path):
+    art = _mk_artifact(tmp_path)
+    repo = _mk_ledger(tmp_path, art)
+    assert R.writeback_store_status(repo, art, "已提审") == "updated"
+    assert R.writeback_store_status(repo, art, "已提审") == "noop"  # 幂等
+    rows = [json.loads(l) for l in (tmp_path / "repo" / "build-log.jsonl")
+            .read_text(encoding="utf-8").splitlines()]
+    assert rows[1]["store_status"] == "已提审"
+    assert rows[0]["store_status"] == "已上架"  # 其他行零改动
+
+
+def test_writeback_no_ledger(tmp_path):
+    art = _mk_artifact(tmp_path)
+    assert R.writeback_store_status(str(tmp_path / "none"), art, "已提审") == "no_ledger"
+
+
+# ---- 任务流 ----
+
+def _create(env, tmp_path):
+    art = _mk_artifact(tmp_path)
+    repo = _mk_ledger(tmp_path, art)
+    app = dict(APP, repo=repo)
+    task, item, recon = R.create_task(env["reg"], "app1", app, "honor", art, repo)
+    return task, item, app
+
+
+def test_create_task_happy(env, tmp_path):
+    task, item, _ = _create(env, tmp_path)
+    assert task.status == "ready" and item.status == "ready"
+    assert any(a.artifact_id == "app1-honor-12" for a in env["reg"].artifacts)
+    assert any(e.action == "precheck" for e in env["reg"].publish_events)
+
+
+def test_create_blocks_on_sha_mismatch(env, tmp_path):
+    art = _mk_artifact(tmp_path)
+    repo = _mk_ledger(tmp_path, art, sha="f" * 64)
+    with pytest.raises(R.ReleaseError, match="不一致"):
+        R.create_task(env["reg"], "app1", APP, "honor", art, repo)
+    assert not env["reg"].release_tasks  # 硬阻断不落任何记录
+
+
+def test_submit_happy_and_writeback(env, tmp_path):
+    task, item, app = _create(env, tmp_path)
+    out = R.submit_task(env["reg"], task.task_id, {}, app, notes="测试更新")
+    assert out["ok"] is True and out["remote_reference"] == "ref-123"
+    assert item.status == "submitted"
+    assert task.status == "succeeded"
+    assert out["ledger_writeback"] == "updated"
+    actions = [e.action for e in env["reg"].publish_events]
+    assert "submit" in actions and "ledger_writeback" in actions
+
+
+def test_submit_duplicate_blocked(env, tmp_path):
+    task, item, app = _create(env, tmp_path)
+    R.submit_task(env["reg"], task.task_id, {}, app)
+    with pytest.raises(R.ReleaseError, match="重复提交拦截"):
+        R.submit_task(env["reg"], task.task_id, {}, app)
+
+
+def test_submit_dry_run_zero_persistence(env, tmp_path):
+    task, item, app = _create(env, tmp_path)
+    n_events = len(env["reg"].publish_events)
+    out = R.submit_task(env["reg"], task.task_id, {}, app, dry_run=True)
+    assert out["dry_run"] is True and out["ok"] is True
+    assert item.status == "ready"  # 状态不变
+    assert len(env["reg"].publish_events) == n_events  # 零落盘
+
+
+def test_submit_guard_block(env, tmp_path, monkeypatch):
+    task, item, app = _create(env, tmp_path)
+    monkeypatch.setattr(R, "run_guard", lambda *a, **k: {
+        "ok": False, "message": "❌ 拦截：本地 12 ≤ 线上最大 12", "unverified": []})
+    with pytest.raises(R.ReleaseError, match="版本守卫拦截"):
+        R.submit_task(env["reg"], task.task_id, {}, app)
+    assert item.status == "ready"  # 拦截不产生副作用
+
+
+def test_status_review_event_dedup_and_code_flip(env, tmp_path):
+    task, item, app = _create(env, tmp_path)
+    R.submit_task(env["reg"], task.task_id, {}, app)
+    env["fake"]._state = AuditState.REVIEWING
+    out1 = R.query_task_status(env["reg"], task.task_id, {})
+    assert out1["event_recorded"] is True
+    assert out1["normalized"] == "in_review"
+    out2 = R.query_task_status(env["reg"], task.task_id, {})  # 同日同状态
+    assert out2["event_recorded"] is False
+    assert len([e for e in env["reg"].review_events]) == 1
+    # 线上 code 翻转 → 三证链闭环
+    env["fake"]._state = AuditState.PUBLISHED
+    env["fake"]._live = [12]
+    out3 = R.query_task_status(env["reg"], task.task_id, {})
+    assert out3["item_status"] == "published"
+    assert out3["task_status"] == "succeeded"
+    assert "✅" in out3["evidence"]["3_code_live"]
+
+
+def test_status_reject_reason_recorded(env, tmp_path):
+    task, item, app = _create(env, tmp_path)
+    R.submit_task(env["reg"], task.task_id, {}, app)
+    env["fake"]._state = AuditState.REJECTED
+    out = R.query_task_status(env["reg"], task.task_id, {})
+    assert out["normalized"] == "rejected"
+    ev = env["reg"].review_events[-1]
+    assert ev.reason_source == "api" and ev.raw_state == "rejected"

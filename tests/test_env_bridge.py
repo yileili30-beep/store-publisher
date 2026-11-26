@@ -51,7 +51,22 @@ def test_apple_section_account_level():
     a = build_credentials(fake_env())["apple"]
     assert a["country"] == "cn"
     assert a["api_key"]["key_id"] == "ZPRTFGF23P"
-    assert set(a["apps"].keys()) == {app["package"] for app in FAMILY_APPS.values()}
+    # 只含有 Apple ID 的应用（新 App 接入中途无 ID 不进映射，不阻塞其他应用）
+    expect = {app["package"] for app in FAMILY_APPS.values()
+              if (app.get("stores", {}).get("apple") or {}).get("app_id")}
+    assert set(a["apps"].keys()) == expect
+
+
+def test_app_without_store_ids_skipped_not_crash():
+    """无各店 appId 的新应用（示例应用）：华为/应用宝条目跳过，账号级四店照出。"""
+    creds = build_credentials(fake_env())
+    wcz = "com.example.growth"
+    assert wcz not in creds["huawei"]["apps"]      # 无 app_id → 跳过
+    assert wcz not in creds["qq"].get("apps", {})  # 无 app_id → 跳过
+    assert wcz in creds["honor"]["apps"]           # 账号级 → 无条件生成
+    assert wcz in creds["oppo"]["apps"]
+    assert wcz in creds["vivo"]["apps"]
+    assert wcz in creds["xiaomi"]["apps"]
 
 
 def test_no_secret_in_registered_apps_py():
