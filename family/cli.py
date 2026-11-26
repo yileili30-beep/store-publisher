@@ -166,6 +166,66 @@ def cmd_migrate(args) -> int:
     return 0
 
 
+def cmd_artifacts(args) -> int:
+    """Phase 3a：构建产物扫描/持久化/映射建议（ART-001~005）。"""
+    import json as _json
+    from pathlib import Path as _P
+    from .apps import get_app
+    from .artifacts import (scan_to_artifacts, load_artifacts, save_artifacts,
+                            ARTIFACTS_PATH, mapping_suggestions)
+    app = get_app(args.app)
+    pa_id = f"{app['product_id'] if 'product_id' in app else args.app}-android"
+    if args.action == "scan":
+        if not args.dist:
+            print("❌ scan 需要 --dist <产物目录>"); return 1
+        items = scan_to_artifacts(args.dist, args.app, pa_id)
+        sug = mapping_suggestions(items)
+        if not args.apply:
+            print(f"DRY-RUN（未写盘，--apply 持久化到 {ARTIFACTS_PATH}）：")
+        else:
+            save_artifacts(items)
+            print(f"✅ 已写入 {ARTIFACTS_PATH}")
+        for a in items:
+            s = sug[a.artifact_id]
+            print(f"  {s['file']:46s} v{a.version}({a.build_number}) {a.abi:9s} → {s['store_id']} {s['note']}")
+        unmatched = sum(1 for v in sug.values() if v['store_id'] == '(unmatched)')
+        if unmatched: print(f"  ⚠️ {unmatched} 个产物渠道未识别（文件名需含 -huawei/-yyb 等标识）")
+        return 0
+    items = load_artifacts(ARTIFACTS_PATH)
+    if args.json:
+        print(_json.dumps([a.__dict__ if hasattr(a, '__dict__') else a for a in items] if items and not hasattr(items[0], 'to_dict') else [vars(a) for a in items], ensure_ascii=False, indent=2, default=str))
+        return 0
+    sug = mapping_suggestions(items)
+    print(f"构建产物（{ARTIFACTS_PATH}，{len(items)} 条）：")
+    for a in items:
+        s = sug[a.artifact_id]
+        print(f"  {s['file']:46s} {a.version}({a.build_number}) {a.abi:9s} → {s['store_id']}")
+    return 0
+
+
+def cmd_builds(args) -> int:
+    """iOS ASC 已上传构建列表（只读；需 Apple 凭证；ART-006）。"""
+    import json as _json
+    app = get_app(args.app)
+    try:
+        creds = load_credentials(str(CREDENTIALS_PATH))
+        ad = get_adapter("apple", creds)
+    except Exception as e:  # noqa: BLE001
+        print(f"❌ {e}"); return 1
+    builds = ad.list_builds(app["package"])
+    rows = builds[: args.limit] if isinstance(builds, list) else builds
+    if args.json:
+        print(_json.dumps(rows if isinstance(rows, list) else [dict(r) for r in rows], ensure_ascii=False, indent=2, default=str))
+        return 0
+    print(f"【{app['name']}】ASC 构建（最近 {len(rows)} 条）：")
+    for b in rows:
+        if isinstance(b, dict):
+            print(f"  {b.get('version_name','?')}({b.get('build_number','?')}) 状态={b.get('processing_state','?')} build_id={b.get('build_id','?')[:12]}… 上传={b.get('uploaded_date','?')[:10]}")
+        else:
+            print("  -", b)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="family", description="家族适配层：凭证桥接/产物扫描/版本守卫")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -195,6 +255,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--app", default="demoapp")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_doctor)
+
+    ap = sub.add_parser("artifacts", help="构建产物扫描/列表/映射建议（Phase 3a）")
+    ap.add_argument("action", choices=["scan", "list"], help="scan=扫描目录并持久化（dry-run 默认）；list=列产物与映射建议")
+    ap.add_argument("--dist", default=None, help="产物目录（scan 必填）")
+    ap.add_argument("--apply", action="store_true", help="scan 时实际写入 artifacts.json（默认预览）")
+    ap.add_argument("--app", default="demoapp")
+    ap.add_argument("--json", action="store_true")
+    ap.set_defaults(func=cmd_artifacts)
+
+    b = sub.add_parser("builds", help="iOS ASC 已上传构建列表（只读，需 Apple 凭证）")
+    b.add_argument("--app", default="demoapp")
+    b.add_argument("--limit", type=int, default=10)
+    b.add_argument("--json", action="store_true")
+    b.set_defaults(func=cmd_builds)
 
     s = sub.add_parser("migrate-catalog", help="Phase 1：catalog.json+注册表 → registry.json（默认 dry-run）")
     s.add_argument("--apply", action="store_true", help="实际写入 registry.json（默认仅预览）")
