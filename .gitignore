@@ -75,3 +75,6 @@ docs/*_api_guide.txt
 
 # 本地真实应用目录（含本机路径与真名，不入仓；样例见 catalog.example.json）
 apps/catalog.json
+
+# Phase 1 应用注册表（含真实 appId 业务标识，gitignored；样例见 registry.example.json）
+config/registry.json

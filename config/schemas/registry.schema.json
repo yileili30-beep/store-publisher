@@ -1,0 +1,149 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "store-publisher/registry/v1",
+  "title": "store-publisher 应用注册表（Phase 1 数据模型）",
+  "type": "object",
+  "required": ["version", "products", "platform_apps", "store_apps"],
+  "properties": {
+    "version": { "type": "string", "const": "1" },
+    "products": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["product_id", "name"],
+        "properties": {
+          "product_id": { "type": "string" },
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "status": { "type": "string", "enum": ["active", "archived"] }
+        }
+      }
+    },
+    "platform_apps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["platform_app_id", "product_id", "platform", "package_identifier"],
+        "properties": {
+          "platform_app_id": { "type": "string" },
+          "product_id": { "type": "string" },
+          "platform": { "type": "string", "enum": ["android", "ios"] },
+          "package_identifier": { "type": "string", "description": "android=包名；ios=Bundle ID" },
+          "version_policy": { "type": "string" }
+        }
+      }
+    },
+    "store_apps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["store_app_id", "platform_app_id", "store_id"],
+        "properties": {
+          "store_app_id": { "type": "string" },
+          "platform_app_id": { "type": "string" },
+          "store_id": { "type": "string", "enum": ["huawei", "honor", "xiaomi", "oppo", "vivo", "qq", "apple"] },
+          "external_app_id": { "type": "string", "description": "市场侧应用 ID（ASC 数字 ID 等；vivo 可空=按包名）" },
+          "credential_account_id": { "type": "string" },
+          "status": { "type": "string", "enum": ["active", "pending", "archived"] }
+        }
+      }
+    },
+    "credential_accounts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["credential_account_id", "store_id", "credential_scope", "credential_reference"],
+        "properties": {
+          "credential_account_id": { "type": "string" },
+          "store_id": { "type": "string", "enum": ["huawei", "honor", "xiaomi", "oppo", "vivo", "qq", "apple"] },
+          "credential_scope": { "type": "string", "enum": ["account", "app"], "description": "账号级凭证不得复制进每个 App" },
+          "credential_reference": { "type": "string", "description": "凭证引用（env KEY 前缀/私钥路径），禁止存凭证内容" },
+          "status": { "type": "string" },
+          "last_checked_at": { "type": "string" }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["artifact_id", "platform_app_id", "artifact_type", "version"],
+        "properties": {
+          "artifact_id": { "type": "string" },
+          "platform_app_id": { "type": "string" },
+          "artifact_type": { "type": "string", "enum": ["apk", "aab", "asc_build"] },
+          "version": { "type": "string" },
+          "build_number": { "type": "string" },
+          "package_identifier": { "type": "string" },
+          "file_path": { "type": "string", "description": "asc_build 可为空" },
+          "remote_build_id": { "type": "string", "description": "ASC Build ID" },
+          "channel": { "type": "string" },
+          "abi": { "type": "string" },
+          "created_at": { "type": "string" }
+        }
+      }
+    },
+    "release_tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["task_id", "product_id", "task_name"],
+        "properties": {
+          "task_id": { "type": "string" },
+          "product_id": { "type": "string" },
+          "task_name": { "type": "string" },
+          "status": { "type": "string", "enum": ["draft", "prechecking", "ready", "awaiting_approval", "running", "partially_succeeded", "succeeded", "failed", "cancelled"] },
+          "created_at": { "type": "string" },
+          "created_by": { "type": "string" }
+        }
+      }
+    },
+    "release_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["release_item_id", "task_id", "store_app_id"],
+        "properties": {
+          "release_item_id": { "type": "string" },
+          "task_id": { "type": "string" },
+          "store_app_id": { "type": "string" },
+          "artifact_id": { "type": "string" },
+          "status": { "type": "string" },
+          "remote_status": { "type": "string", "description": "市场原始状态（归一化不丢原始）" },
+          "started_at": { "type": "string" },
+          "completed_at": { "type": "string" }
+        }
+      }
+    },
+    "review_events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["review_event_id", "release_item_id", "status"],
+        "properties": {
+          "review_event_id": { "type": "string" },
+          "release_item_id": { "type": "string" },
+          "status": { "type": "string", "description": "归一化：not_submitted/processing/waiting_for_review/in_review/approved/rejected/published/failed/unknown" },
+          "reason": { "type": "string", "description": "无法读取的市场填「市场接口未提供」或人工补充" },
+          "reason_source": { "type": "string", "enum": ["api", "manual"] },
+          "raw_state": { "type": "string", "description": "市场原始状态串（REV-003）" },
+          "occurred_at": { "type": "string" }
+        }
+      }
+    },
+    "publish_events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["publish_event_id", "release_item_id", "action"],
+        "properties": {
+          "publish_event_id": { "type": "string" },
+          "release_item_id": { "type": "string" },
+          "action": { "type": "string", "enum": ["precheck", "confirm", "submit", "retry", "query", "cancel"] },
+          "result": { "type": "string" },
+          "occurred_at": { "type": "string" }
+        }
+      }
+    }
+  }
+}

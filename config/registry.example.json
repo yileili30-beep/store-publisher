@@ -1,0 +1,46 @@
+{
+  "version": "1",
+  "_说明": "registry.json 样例（DEMO 值）。真实文件 config/registry.json 由 family migrate-catalog --apply 生成，已 gitignore。凭证字段只存引用（env KEY 前缀/私钥路径），严禁存凭证内容。",
+  "products": [
+    { "product_id": "demo-app", "name": "示例应用（DEMO）", "description": "结构示例", "status": "active" }
+  ],
+  "platform_apps": [
+    {
+      "platform_app_id": "demo-app-android",
+      "product_id": "demo-app",
+      "platform": "android",
+      "package_identifier": "com.example.demo",
+      "version_policy": "全渠道线上最大+1（versionCode 七店统一）"
+    },
+    {
+      "platform_app_id": "demo-app-ios",
+      "product_id": "demo-app",
+      "platform": "ios",
+      "package_identifier": "com.example.demo",
+      "version_policy": "TestFlight 占号顺延"
+    }
+  ],
+  "store_apps": [
+    { "store_app_id": "demo-app-huawei", "platform_app_id": "demo-app-android", "store_id": "huawei", "external_app_id": "DEMO-HUAWEI-APPID", "status": "active" },
+    { "store_app_id": "demo-app-honor", "platform_app_id": "demo-app-android", "store_id": "honor", "external_app_id": "DEMO-HONOR-APPID", "status": "active" },
+    { "store_app_id": "demo-app-xiaomi", "platform_app_id": "demo-app-android", "store_id": "xiaomi", "external_app_id": "", "status": "active" },
+    { "store_app_id": "demo-app-oppo", "platform_app_id": "demo-app-android", "store_id": "oppo", "external_app_id": "DEMO-OPPO-APPID", "status": "active" },
+    { "store_app_id": "demo-app-vivo", "platform_app_id": "demo-app-android", "store_id": "vivo", "external_app_id": "", "status": "active" },
+    { "store_app_id": "demo-app-qq", "platform_app_id": "demo-app-android", "store_id": "qq", "external_app_id": "DEMO-YYB-APPID", "status": "active" },
+    { "store_app_id": "demo-app-apple", "platform_app_id": "demo-app-ios", "store_id": "apple", "external_app_id": "DEMO-APPLE-APPID", "status": "active" }
+  ],
+  "credential_accounts": [
+    { "credential_account_id": "demo-huawei-cred", "store_id": "huawei", "credential_scope": "account", "credential_reference": "HUAWEI_* (.env)", "status": "active" },
+    { "credential_account_id": "demo-honor-cred", "store_id": "honor", "credential_scope": "account", "credential_reference": "HONOR_* (.env)", "status": "active" },
+    { "credential_account_id": "demo-xiaomi-cred", "store_id": "xiaomi", "credential_scope": "account", "credential_reference": "XIAOMI_* (.env) + cer 路径", "status": "active" },
+    { "credential_account_id": "demo-oppo-cred", "store_id": "oppo", "credential_scope": "account", "credential_reference": "OPPO_* (.env)", "status": "active" },
+    { "credential_account_id": "demo-vivo-cred", "store_id": "vivo", "credential_scope": "account", "credential_reference": "VIVO_* (.env)", "status": "active" },
+    { "credential_account_id": "demo-qq-cred", "store_id": "qq", "credential_scope": "app", "credential_reference": "YYB_* (.env) + app_id 映射", "status": "active" },
+    { "credential_account_id": "demo-apple-cred", "store_id": "apple", "credential_scope": "account", "credential_reference": "APPLE_* (.env) + AuthKey_*.p8", "status": "active" }
+  ],
+  "artifacts": [],
+  "release_tasks": [],
+  "release_items": [],
+  "review_events": [],
+  "publish_events": []
+}

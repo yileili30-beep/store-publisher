@@ -111,6 +111,8 @@ def cmd_doctor(args) -> int:
                 status = "permission_denied"
             elif any(k in msg for k in ("没有", "未找到", "不存在")) and any(k in low for k in ("apps", "app", "pkg")):
                 status = "app_not_found"
+            elif any(k in msg for k in ("处理中", "请勿重复", "限流")) or any(k in low for k in ("busy", "rate limit", "frequent")):
+                status = "store_busy"   # 商店限流/状态锁，稍后重试（apkgo category 思路）
             elif any(k in low for k in ("网络", "timeout", "connection", "超时")):
                 status = "network_error"
             else:
@@ -126,18 +128,42 @@ def cmd_doctor(args) -> int:
 
     LABEL = {"verified": "✅ 认证通过", "auth_failed": "❌ 认证失败", "permission_denied": "⚠️ 权限不足",
              "app_not_found": "⚠️ 应用未关联", "network_error": "🌐 暂时无法验证", "failed": "❌ 失败",
-             "not_supported": "⚪ 暂不支持自动验证", "not_ready": "⚪ 凭证未配置"}
-    print(f"【{app['name']}】{pkg} 凭证诊断（只读验证，零发布风险）：")
+             "store_busy": "⏳ 商店限流/处理中（稍后重试）", "not_supported": "⚪ 暂不支持自动验证", "not_ready": "⚪ 凭证未配置"}
     ok = 0
+    for store in stores:
+        row = results[store]
+        ok += row["status"] == "verified"
+    if args.json:
+        print(_json.dumps({"app": pkg, "verified": ok, "total": len(stores),
+                           "all_passed": ok == len(stores), "results": results},
+                          ensure_ascii=False, indent=2))
+        return 0 if ok == len(stores) else 2
+    print(f"【{app['name']}】{pkg} 凭证诊断（只读验证，零发布风险）：")
     for store in stores:
         row = results[store]
         label = LABEL.get(row["status"], row["status"])
         print(f"  {store:8s} {label}  {row['detail']}")
-        ok += row["status"] == "verified"
     print(f"\n结论：{ok}/{len(stores)} 认证通过。格式符合≠凭证可用——本命令才是真实可用性验证。")
-    if args.json:
-        print(_json.dumps(results, ensure_ascii=False, indent=2))
     return 0 if ok == len(SIX_STORES) else 2
+
+
+def cmd_migrate(args) -> int:
+    """Phase 1：旧 catalog+apps.py → registry.json 迁移（dry-run 默认，--apply 才写盘）。"""
+    import json as _json
+    from .migration import migrate
+    result = migrate(dry_run=not args.apply)
+    if args.json:
+        print(_json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        mode = "DRY-RUN（未写盘，--apply 才写入）" if result["dry_run"] else "已写入"
+        print(f"迁移预览（{mode}）：")
+        print(f"  products={result['products']} platform_apps={result['platform_apps']} "
+              f"store_apps={result['store_apps']} credential_accounts={result['credential_accounts']}")
+        for line in result["store_app 详情"]:
+            print(f"  - {line}")
+        if result.get("backup"):
+            print(f"  备份: {result['backup']}")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -169,6 +195,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--app", default="demoapp")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("migrate-catalog", help="Phase 1：catalog.json+注册表 → registry.json（默认 dry-run）")
+    s.add_argument("--apply", action="store_true", help="实际写入 registry.json（默认仅预览）")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_migrate)
     return p
 
 
