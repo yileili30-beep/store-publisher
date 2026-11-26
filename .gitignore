@@ -78,3 +78,4 @@ apps/catalog.json
 
 # Phase 1 应用注册表（含真实 appId 业务标识，gitignored；样例见 registry.example.json）
 config/registry.json
+config/artifacts.json
