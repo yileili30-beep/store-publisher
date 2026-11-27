@@ -1349,6 +1349,7 @@ _AUDIT_PATHS = {
     "/api/login", "/api/logout", "/api/publish", "/api/build/upload",
     "/api/apps/update", "/api/release-now", "/api/tasks/stop", "/api/tasks/clear",
     "/api/users", "/api/users/update", "/api/users/delete",
+    "/api/family/release/create", "/api/family/release/submit", "/api/family/apps/register",
 }
 _AUDIT_ACTION_NAMES = {
     "/api/login": "登录", "/api/logout": "退出登录", "/api/publish": "发布应用",
@@ -1356,6 +1357,8 @@ _AUDIT_ACTION_NAMES = {
     "/api/release-now": "立即上线/发布", "/api/tasks/stop": "停止发布任务",
     "/api/tasks/clear": "清空发布历史",
     "/api/users": "新增用户", "/api/users/update": "修改用户", "/api/users/delete": "删除用户",
+    "/api/family/release/create": "创建发布任务", "/api/family/release/submit": "受控提审",
+    "/api/family/apps/register": "登记应用到注册表",
 }
 
 
@@ -1519,7 +1522,8 @@ class Handler(BaseHTTPRequestHandler):
                 # FB-002/FB-008：collector 页面在线真实诊断（只读 query_status，零发布风险）。
                 # app 参数容错：接受 family 注册表 key（如 demoapp）或包名
                 # （如 com.example.invoice）；缺省取注册表第一个应用。
-                from urllib.parse import parse_qs
+                # 注意：parse_qs 用模块顶层导入——函数内局部导入会把名字变成 do_GET
+                # 全函数局部变量，导致 /api/tasks 等前置分支 UnboundLocalError（11-27 实锤）
                 from family.apps import FAMILY_APPS
                 qs = parse_qs(urlparse(self.path).query)
                 raw_app = (qs.get("app") or [""])[0].strip()
@@ -1535,16 +1539,24 @@ class Handler(BaseHTTPRequestHandler):
                     app_key = next(iter(FAMILY_APPS), "")
                 if not app_key:
                     return _json_response(self, {"error": "family 注册表无应用", "results": {}}, 200)
-                from family.cli import doctor_results
+                from family.cli import doctor_and_record
                 try:
                     creds = load_credentials(self.credentials_path)
                 except Exception as e:  # noqa: BLE001
                     return _json_response(self, {"error": f"凭证未配置: {e}", "results": {}}, 200)
                 try:
-                    result = doctor_results(app_key, creds)
+                    result = doctor_and_record(app_key, creds, source="web-doctor")
                 except Exception as e:  # noqa: BLE001
                     return _json_response(self, {"error": f"{type(e).__name__}: {e}", "results": {}}, 200)
                 return _json_response(self, result, 200)
+            if path == "/api/family/apps":
+                return self._api_family_apps()
+            if path == "/api/family/artifacts":
+                return self._api_family_artifacts()
+            if path == "/api/family/doctor":
+                return self._api_family_doctor()
+            if path == "/api/family/release/status":
+                return self._api_family_release_status()
             if path == "/collector":
                 html_path = os.path.join(_COLLECTOR_DIR, "credential-collector.html")
                 if not os.path.isfile(html_path):
@@ -1697,6 +1709,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._api_tasks_stop(body)
             if path == "/api/tasks/clear":
                 return self._api_tasks_clear(body)
+            if path == "/api/family/release/create":
+                return self._api_family_release_create(body)
+            if path == "/api/family/release/submit":
+                return self._api_family_release_submit(body)
+            if path == "/api/family/apps/register":
+                return self._api_family_apps_register(body)
             if path == "/api/users":
                 return self._api_users_create(body)
             if path == "/api/users/update":
@@ -2635,6 +2653,168 @@ class Handler(BaseHTTPRequestHandler):
         _step(tid, "后台线程启动")
 
         return _json_response(self, {"ok": True, "task_id": tid})
+
+    # ---- family 受控发布（薄壳：业务逻辑全在 family/release.py，此处只收参→调函数→返回 JSON） ----
+
+    def _api_family_apps(self):
+        """应用清单：family 注册表 + registry 市场配置状态（域1/域7）。"""
+        from family.apps import FAMILY_APPS
+        from family.model import load_registry
+        try:
+            reg = load_registry()
+            store_app_ids = {s.store_app_id for s in reg.store_apps}
+        except Exception:  # noqa: BLE001
+            store_app_ids = set()
+        apps = []
+        for key, a in FAMILY_APPS.items():
+            stores = sorted({s.rsplit("-", 1)[-1] for s in store_app_ids
+                             if s.startswith(f"{key}-")})
+            apps.append({"key": key, "name": a.get("name"), "package": a.get("package"),
+                         "repo": a.get("repo", ""), "stores": stores})
+        return _json_response(self, {"apps": apps})
+
+    def _api_family_artifacts(self):
+        """产物列表 + 台账对账状态（域3：产物可信）。?app=<family key>"""
+        from family.apps import get_app
+        from family.artifacts import ARTIFACTS_PATH, load_artifacts
+        from family.release import reconcile_artifact
+        qs = parse_qs(urlparse(self.path).query)
+        app_key = (qs.get("app") or [""])[0].strip()
+        if not app_key:
+            return _json_response(self, {"error": "缺 app 参数"}, 400)
+        try:
+            app = get_app(app_key)
+        except KeyError as e:
+            return _json_response(self, {"error": str(e)}, 404)
+        arts = [a for a in load_artifacts(ARTIFACTS_PATH)
+                if a.package_identifier == app["package"]]
+        rows = []
+        for a in arts:
+            try:
+                recon = reconcile_artifact(a, app.get("repo", ""), allow_no_ledger=True)
+                rows.append({
+                    "artifact_id": a.artifact_id, "version": a.version,
+                    "build_number": a.build_number, "channel": a.channel, "abi": a.abi,
+                    "file_path": a.file_path,
+                    "size": os.path.getsize(a.file_path) if os.path.isfile(a.file_path) else 0,
+                    "sha256": recon.get("sha256", ""),
+                    "reconcile_ok": recon["ok"], "reconcile_reason": recon["reason"],
+                })
+            except Exception as e:  # noqa: BLE001
+                rows.append({"artifact_id": a.artifact_id, "error": str(e)})
+        rows.sort(key=lambda r: (r.get("channel") or "", int(r.get("build_number") or 0)),
+                  reverse=True)
+        return _json_response(self, {"app": app_key, "artifacts": rows})
+
+    def _api_family_doctor(self):
+        """凭证诊断 + 历史（域2：配置可追溯）。?app=<key> 诊断并落盘；?history=1 读历史。"""
+        from family.apps import FAMILY_APPS
+        from family.cli import doctor_and_record, doctor_history
+        qs = parse_qs(urlparse(self.path).query)
+        if (qs.get("history") or [""])[0]:
+            return _json_response(self, {"history": doctor_history()})
+        app_key = (qs.get("app") or [""])[0].strip() or next(iter(FAMILY_APPS), "")
+        if not app_key:
+            return _json_response(self, {"error": "family 注册表无应用"}, 400)
+        try:
+            creds = load_credentials(self.credentials_path)
+        except Exception as e:  # noqa: BLE001
+            return _json_response(self, {"error": f"凭证未配置: {e}"}, 400)
+        try:
+            return _json_response(self, doctor_and_record(app_key, creds, source="web"))
+        except Exception as e:  # noqa: BLE001
+            return _json_response(self, {"error": f"{type(e).__name__}: {e}"}, 500)
+
+    def _api_family_release_status(self):
+        """任务进度/三证链（?task=<id>）或全部任务列表（无参）。GET 只读。"""
+        from family.model import load_registry
+        from family.release import list_tasks, query_task_status
+        qs = parse_qs(urlparse(self.path).query)
+        task_id = (qs.get("task") or [""])[0].strip()
+        try:
+            reg = load_registry()
+        except FileNotFoundError as e:
+            return _json_response(self, {"error": str(e)}, 400)
+        if not task_id:
+            return _json_response(self, {"tasks": list_tasks(reg)})
+        try:
+            creds = load_credentials(self.credentials_path)
+        except Exception as e:  # noqa: BLE001
+            return _json_response(self, {"error": f"凭证未配置: {e}"}, 400)
+        try:
+            return _json_response(self, query_task_status(reg, task_id, creds))
+        except ValueError as e:
+            return _json_response(self, {"error": str(e)}, 404)
+
+    def _api_family_apps_register(self, body: Dict[str, Any]):
+        """collector 验证通过后登记应用到注册表覆盖层（域1：信息可复用，零手改代码）。"""
+        from family.apps import upsert_app
+        key = (body.get("key") or "").strip()
+        entry = {"name": (body.get("name") or "").strip(),
+                 "package": (body.get("package") or "").strip(),
+                 "repo": (body.get("repo") or "").strip(),
+                 "dist": (body.get("dist") or "dist/android").strip(),
+                 "stores": body.get("stores") or {}}
+        try:
+            merged = upsert_app(key, entry)
+        except ValueError as e:
+            return _json_response(self, {"error": str(e)}, 400)
+        return _json_response(self, {"ok": True, "key": key, "app": merged})
+
+    def _api_family_release_create(self, body: Dict[str, Any]):
+        """建发布任务（域4）：{app, stores[], artifact_id?, no_ledger?} → precheck 结果。"""
+        from family.apps import get_app
+        from family.artifacts import ARTIFACTS_PATH, load_artifacts
+        from family.model import load_registry
+        from family.release import ReleaseError, create_task, pick_store_artifacts
+        app_key = (body.get("app") or "").strip()
+        stores = [s.strip() for s in (body.get("stores") or []) if str(s).strip()]
+        if not app_key or not stores:
+            return _json_response(self, {"error": "缺 app 或 stores"}, 400)
+        try:
+            app = get_app(app_key)
+            reg = load_registry()
+            arts_all = [a for a in load_artifacts(ARTIFACTS_PATH)
+                        if a.package_identifier == app["package"]]
+            store_arts = pick_store_artifacts(arts_all, stores,
+                                              (body.get("artifact_id") or "").strip())
+            task, items, recons = create_task(
+                reg, app_key, app, store_arts, app.get("repo", ""),
+                allow_no_ledger=bool(body.get("no_ledger")))
+        except KeyError as e:
+            return _json_response(self, {"error": str(e)}, 404)
+        except (ReleaseError, FileNotFoundError) as e:
+            return _json_response(self, {"ok": False, "error": str(e)}, 400)
+        return _json_response(self, {
+            "ok": True, "task_id": task.task_id, "status": task.status,
+            "items": [{"store": store, "artifact_id": art.artifact_id,
+                       "version": f"{art.version}+{art.build_number}",
+                       "reconcile": recon["reason"]}
+                      for (store, art), recon in zip(store_arts, recons)]})
+
+    def _api_family_release_submit(self, body: Dict[str, Any]):
+        """受控提审（域4+5）：{task_id, notes?, dry_run?, allow_unverified?, no_ledger?}。
+        App 身份从任务推导（防传错 app 拿错台账）；dry_run=true 纯验证零落盘。"""
+        from family.apps import get_app
+        from family.model import load_registry
+        from family.release import (ReleaseError, app_key_for_task, submit_task)
+        task_id = (body.get("task_id") or "").strip()
+        if not task_id:
+            return _json_response(self, {"error": "缺 task_id"}, 400)
+        try:
+            reg = load_registry()
+            app = get_app(app_key_for_task(reg, task_id))
+            creds = load_credentials(self.credentials_path)
+            out = submit_task(reg, task_id, creds, app,
+                              dry_run=bool(body.get("dry_run")),
+                              allow_unverified=bool(body.get("allow_unverified")),
+                              allow_no_ledger=bool(body.get("no_ledger")),
+                              notes=body.get("notes") or "")
+        except KeyError as e:
+            return _json_response(self, {"error": str(e)}, 404)
+        except (ReleaseError, FileNotFoundError) as e:
+            return _json_response(self, {"ok": False, "error": str(e)}, 400)
+        return _json_response(self, out)
 
     def _api_status(self, body: Dict[str, Any]):
         app_id = body.get("app_id") or ""

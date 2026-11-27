@@ -121,6 +121,44 @@ def doctor_results(app_key: str, creds: Dict) -> Dict:
             "all_passed": verified == len(stores), "results": results}
 
 
+DOCTOR_HISTORY_PATH = Path(__file__).resolve().parent.parent / "config" / "doctor-history.jsonl"
+
+
+def doctor_and_record(app_key: str, creds: Dict, source: str = "cli") -> Dict:
+    """doctor 诊断 + 结果落盘 config/doctor-history.jsonl（域2：诊断记录可追溯）。
+
+    CLI 与看板 /api/family/doctor 共用；落盘失败不阻塞诊断。
+    """
+    from datetime import datetime
+    result = doctor_results(app_key, creds)
+    row = {"time": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "app": app_key,
+           "source": source, "verified": result.get("verified"),
+           "total": result.get("total"), "all_passed": result.get("all_passed"),
+           "summary": {st: r.get("status") for st, r in (result.get("results") or {}).items()}}
+    try:
+        DOCTOR_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(DOCTOR_HISTORY_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    return result
+
+
+def doctor_history(limit: int = 50) -> list:
+    """读诊断历史（新→旧）。"""
+    if not DOCTOR_HISTORY_PATH.is_file():
+        return []
+    rows = []
+    for line in DOCTOR_HISTORY_PATH.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return rows[::-1][:limit]
+
+
 def cmd_doctor(args) -> int:
     import json as _json
     try:
@@ -128,7 +166,7 @@ def cmd_doctor(args) -> int:
     except Exception as e:  # noqa: BLE001
         print(f"❌ 凭证未配置（先跑 family sync-credentials）：{e}")
         return 1
-    result = doctor_results(args.app, creds)
+    result = doctor_and_record(args.app, creds, source="cli")
     ok, total = result["verified"], result["total"]
     if args.json:
         print(_json.dumps(result, ensure_ascii=False, indent=2))
@@ -227,41 +265,72 @@ def cmd_release(args) -> int:
     """最小真实发布闭环：create 建任务 / submit 受控提审 / status 三证链回查 / list 任务列表。"""
     import json as _json
     from .model import load_registry
-    from .artifacts import load_artifacts, store_for_channel
-    from .release import (ReleaseError, create_task, list_tasks,
-                          query_task_status, submit_task)
-    app = get_app(args.app)
-    try:
-        creds = load_credentials(str(CREDENTIALS_PATH))
-    except Exception as e:  # noqa: BLE001
-        print(f"❌ 凭证未配置（先跑 family sync-credentials）：{e}")
-        return 1
+    from .artifacts import load_artifacts
+    from .release import (ReleaseError, app_key_for_task, create_task, discard_task,
+                          list_tasks, pick_store_artifacts, query_task_status,
+                          submit_task)
     try:
         reg = load_registry()
     except FileNotFoundError as e:
         print(f"❌ {e}")
+        return 1
+    if args.action == "discard":
+        if not args.task:
+            print("❌ discard 需要 --task")
+            return 1
+        try:
+            out = discard_task(reg, args.task)
+        except ReleaseError as e:
+            print(f"❌ {e}")
+            return 1
+        print(f"✅ 任务已废弃：{out['task_id']}"
+              f"（移除子项 {out['removed_items']}、事件 {out['removed_events']}）")
+        return 0
+    if args.action == "list":
+        rows = list_tasks(reg)
+        if args.json:
+            print(_json.dumps(rows, ensure_ascii=False, indent=2))
+            return 0
+        if not rows:
+            print("（无发布任务）")
+            return 0
+        for r in rows:
+            print(f"{r['task_id']}  [{r['status']}]  {r['name']}  {r['created_at']}")
+            for it in r["items"]:
+                print(f"    └ {it['store']}: {it['status']}"
+                      + (f"（远端 {it['remote']}）" if it['remote'] else ""))
+        return 0
+    # App 身份：create 必须显式 --app；submit/status 缺省从任务推导（防传错 app 拿错台账对账）
+    app_key = args.app
+    if not app_key:
+        if args.action == "create":
+            print("❌ create 需要 --app 指定应用")
+            return 1
+        if not args.task:
+            print(f"❌ {args.action} 需要 --task（或 --app 显式指定应用）")
+            return 1
+        try:
+            app_key = app_key_for_task(reg, args.task)
+        except ReleaseError as e:
+            print(f"❌ {e}")
+            return 1
+    app = get_app(app_key)
+    try:
+        creds = load_credentials(str(CREDENTIALS_PATH))
+    except Exception as e:  # noqa: BLE001
+        print(f"❌ 凭证未配置（先跑 family sync-credentials）：{e}")
         return 1
 
     if args.action == "create":
         from .artifacts import ARTIFACTS_PATH
         arts_all = [a for a in load_artifacts(ARTIFACTS_PATH)
                     if a.package_identifier == app["package"]]
-        store_arts = []
-        for store in args.store:
-            if args.artifact_id:
-                if len(args.store) > 1:
-                    print("❌ --artifact-id 仅支持单市场（多市场请按渠道自动匹配）")
-                    return 1
-                picked = [a for a in arts_all if a.artifact_id == args.artifact_id]
-            else:  # 自动选：渠道映射到该店的最新包
-                cands = [a for a in arts_all if store_for_channel(a.channel or None) == store]
-                cands.sort(key=lambda a: int(a.build_number or 0), reverse=True)
-                picked = cands[:1]
-            if not picked:
-                print(f"❌ {store} 无可选产物——先 family artifacts scan --dist <目录> --apply")
-                return 1
-            store_arts.append((store, picked[0]))
-        task, items, recons = create_task(reg, args.app, app, store_arts,
+        try:
+            store_arts = pick_store_artifacts(arts_all, list(args.store), args.artifact_id)
+        except ReleaseError as e:
+            print(f"❌ {e}")
+            return 1
+        task, items, recons = create_task(reg, app_key, app, store_arts,
                                           app.get("repo", ""), allow_no_ledger=args.no_ledger)
         print(f"✅ 任务已创建：{task.task_id}（{len(items)} 个市场）")
         for (store, art), recon in zip(store_arts, recons):
@@ -300,19 +369,7 @@ def cmd_release(args) -> int:
             if not row["event_recorded"]:
                 print("    （今日同状态已记录，ReviewEvent 未重复落盘）")
         return 0
-    # list
-    rows = list_tasks(reg)
-    if args.json:
-        print(_json.dumps(rows, ensure_ascii=False, indent=2))
-        return 0
-    if not rows:
-        print("（无发布任务）")
-        return 0
-    for r in rows:
-        print(f"{r['task_id']}  [{r['status']}]  {r['name']}  {r['created_at']}")
-        for it in r["items"]:
-            print(f"    └ {it['store']}: {it['status']}" + (f"（远端 {it['remote']}）" if it['remote'] else ""))
-    return 0
+    return 0  # 不可达：action 已由 argparse choices 限定
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -367,9 +424,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_migrate)
 
     r = sub.add_parser("release", help="发布闭环：create/submit/status/list（单店或多店，守卫只查所选市场）")
-    r.add_argument("action", choices=["create", "submit", "status", "list"])
+    r.add_argument("action", choices=["create", "submit", "status", "list", "discard"])
     r.add_argument("--task", default="", help="任务 ID（submit/status 必填）")
-    r.add_argument("--app", default="demoapp")
+    r.add_argument("--app", default=None,
+                   help="family 注册表 key；create 必填，submit/status 缺省从任务推导")
     r.add_argument("--store", nargs="+", default=["honor"],
                    help="目标市场，可多选：--store honor 或 --store honor xiaomi vivo")
     r.add_argument("--artifact-id", default="", help="指定产物（缺省自动选该店渠道最新包）")

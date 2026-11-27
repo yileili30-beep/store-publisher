@@ -204,6 +204,58 @@ def _event(reg: Registry, item_id: str, action: str, result: str) -> None:
         release_item_id=item_id, action=action, result=result[:300], occurred_at=_now()))
 
 
+def pick_store_artifacts(arts_all: List[Artifact], stores: List[str],
+                         artifact_id: str = "") -> List[Tuple[str, Artifact]]:
+    """为每个目标市场挑选产物（CLI 与看板共用，单一出处）。
+
+    缺省规则：渠道映射到该店的产物中取 build_number 最大者；
+    artifact_id 显式指定时仅支持单市场。
+    """
+    from .artifacts import store_for_channel
+    out: List[Tuple[str, Artifact]] = []
+    for store in stores:
+        if artifact_id:
+            if len(stores) > 1:
+                raise ReleaseError("artifact_id 仅支持单市场（多市场请按渠道自动匹配）")
+            picked = [a for a in arts_all if a.artifact_id == artifact_id]
+        else:
+            cands = [a for a in arts_all if store_for_channel(a.channel or None) == store]
+            cands.sort(key=lambda a: int(a.build_number or 0), reverse=True)
+            picked = cands[:1]
+        if not picked:
+            raise ReleaseError(f"{store} 无可选产物——先 artifacts scan --dist <目录> --apply")
+        out.append((store, picked[0]))
+    return out
+
+
+def app_key_for_task(reg: Registry, task_id: str) -> str:
+    """从任务推导所属 App（task.product_id 即 family app_key）。
+
+    submit/status 的 --app 缺省值陷阱修复（2026-11-27）：传错 app 会拿错仓的台账对账，
+    任务自身已记录 product_id，应以任务为准。
+    """
+    task, _ = _find_task(reg, task_id)
+    return task.product_id
+
+
+def discard_task(reg: Registry, task_id: str) -> Dict[str, Any]:
+    """废弃任务（连带子项与事件一并移除）。已有提审成功子项的任务不可废弃（历史须留痕）。"""
+    task, items = _find_task(reg, task_id)
+    done = [i for i in items if i.status in ITEM_OK]
+    if done:
+        raise ReleaseError(
+            f"任务含已提审子项（{', '.join(i.store_app_id for i in done)}），历史须留痕，不可废弃")
+    item_ids = {i.release_item_id for i in items}
+    n_events = sum(1 for e in reg.publish_events if e.release_item_id in item_ids)
+    n_events += sum(1 for e in reg.review_events if e.release_item_id in item_ids)
+    reg.release_tasks = [t for t in reg.release_tasks if t.task_id != task_id]
+    reg.release_items = [i for i in reg.release_items if i.task_id != task_id]
+    reg.publish_events = [e for e in reg.publish_events if e.release_item_id not in item_ids]
+    reg.review_events = [e for e in reg.review_events if e.release_item_id not in item_ids]
+    save_registry(reg)
+    return {"task_id": task_id, "removed_items": len(items), "removed_events": n_events}
+
+
 def create_task(reg: Registry, app_key: str, app: Dict,
                 store_artifacts: List[Tuple[str, Artifact]], repo: str,
                 allow_no_ledger: bool = False) -> Tuple[ReleaseTask, List[ReleaseItem], List[Dict]]:

@@ -282,6 +282,28 @@ def test_submit_guard_block(env, tmp_path, monkeypatch):
     assert item.status == "ready"  # 拦截不产生副作用
 
 
+def test_app_key_for_task(env, tmp_path):
+    """--app 陷阱修复：任务自身携带 app 身份（product_id），submit/status 可缺省推导。"""
+    task, item, app = _create(env, tmp_path)
+    assert R.app_key_for_task(env["reg"], task.task_id) == "app1"
+
+
+def test_discard_task_removes_items_and_events(env, tmp_path):
+    task, item, app = _create(env, tmp_path)
+    out = R.discard_task(env["reg"], task.task_id)
+    assert out["removed_items"] == 1 and out["removed_events"] >= 1
+    assert not env["reg"].release_tasks and not env["reg"].release_items
+    assert not env["reg"].publish_events and not env["reg"].review_events
+
+
+def test_discard_blocks_task_with_submitted_item(env, tmp_path):
+    """已提审的任务是历史，不可废弃（防抹账）。"""
+    task, item, app = _create(env, tmp_path)
+    R.submit_task(env["reg"], task.task_id, {}, app, notes="x")
+    with pytest.raises(R.ReleaseError, match="不可废弃"):
+        R.discard_task(env["reg"], task.task_id)
+
+
 def test_status_review_event_dedup_and_code_flip(env, tmp_path):
     task, item, app = _create(env, tmp_path)
     R.submit_task(env["reg"], task.task_id, {}, app)
