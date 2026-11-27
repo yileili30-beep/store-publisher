@@ -143,11 +143,15 @@ a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--acc);outline-of
 <body>
 <header>
   <div style="display:flex;align-items:center;gap:var(--space-3)"><h1>App发布中枢</h1></div>
-  <div class=hdr-right><span class="muted" id="fsInfo"></span><span class="muted" id="meInfo"></span><button class="secondary sm" onclick="showFamilyPanel()">受控发布</button><button class="secondary sm hide" id="userBtn" onclick="showUserModal()">用户管理</button><button class="secondary sm hide" id="logoutBtn" onclick="logout()">退出登录</button><button class="secondary sm" id="themeBtn" onclick="toggleTheme()">深色</button><button class=secondary sm onclick=validateAll()>校验凭证</button></div>
+  <div class=hdr-right><span class="muted" id="fsInfo"></span><span class="muted" id="meInfo"></span><button class="secondary sm hide" id="userBtn" onclick="showUserModal()">用户管理</button><button class="secondary sm hide" id="logoutBtn" onclick="logout()">退出登录</button><button class="secondary sm" id="themeBtn" onclick="toggleTheme()">深色</button><button class=secondary sm onclick=validateAll()>校验凭证</button></div>
 </header>
 <div class=layout>
-  <aside id=sb></aside>
+  <aside>
+    <div id=sideNav></div>
+    <div id=sb></div>
+  </aside>
   <main>
+    <div id="viewHome">
     <div id=appc><!-- 应用详情+发布表单 --></div>
     <div id=progress class=hide><div class=card>
       <div class="row-between start"><div><b class="section-title" id="tinfo"></b><div id="tmeta"></div></div><div style="display:flex;gap:var(--space-2)"><button class="secondary sm" id="tstop" onclick="confirmStopTask()" style="display:none;color:var(--err)">停止发布</button><button class="secondary sm" onclick="stopPoll()" id="tclose" style="display:none">×</button></div></div>
@@ -160,6 +164,10 @@ a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--acc);outline-of
       <div><div class="section-head"><h3 class="section-title" id="histTitle">发布历史</h3><button class="secondary sm" id="histMoreBtn" onclick="showHistoryModal()">更多</button></div><div id="sh"><div class="muted">暂无发布记录</div></div></div>
       <div><h3 class="section-title" style="margin-bottom:var(--space-2)">日志</h3><div id="lg" class="result" role="log"><div>就绪</div></div></div>
     </div>
+    </div><!-- /viewHome -->
+    <div id="viewNewpub" class=hide></div>
+    <div id="viewTasks" class=hide></div>
+    <div id="viewBoard" class=hide></div>
   </main>
 </div>
 <div id="toast" class="overlay" role="status" aria-live="polite" style="display:none"></div>
@@ -435,7 +443,7 @@ function autoMeta(path,appId,type){type=type||(path.toLowerCase().endsWith(".aab
 api("/api/apk/meta",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:path})}).then(function(r){if(!r.ok){lg((type==="aab"?"AAB":"APK")+"解析失败: "+(r.error||"失败"),"err");return}
 var a=ST.cur;var al=$("papkAlert");var msg="";
 var exp=((a&&a.package_name)||"").trim();var real=(r.package_name||"").trim();
-if(exp&&real){if(real!==exp){msg='<span style="color:var(--err)">'+iconSvg("warn")+' 包名不一致：安装包='+esc(real)+' vs 配置='+esc(exp)+'</span>';lg("包名不一致! "+real+" ≠ "+exp,"err");if(al)al.innerHTML=msg}
+if(exp&&real){if(real!==exp){msg='<span style="color:var(--err)">'+iconSvg("warn")+' 包名不一致：安装包='+esc(real)+' vs 配置='+esc(exp)+'——已拦截，未保存</span>';lg("包名不一致! "+real+" ≠ "+exp+"（已拦截，未保存）","err");if(al)al.innerHTML=msg;return}
 else{msg='<span style="color:var(--ok)">'+iconSvg("check")+' 包名一致：'+esc(real)+'</span>';lg("包名一致: "+real,"ok");if(al)al.innerHTML=msg}}
 // 版本信息回填（AAB / APK 都会解析 versionName、versionCode）
 metaRec(type,r);
@@ -760,55 +768,117 @@ function validateAll(){
   })
 }
 document.addEventListener("keydown",function(e){if(e.key!=="Enter"&&e.key!==" ")return;var t=e.target;if(!t||!t.classList)return;if(t.classList.contains("app-item")){e.preventDefault();sa(t.dataset.id)}else if(t.classList.contains("file-item")){e.preventDefault();pick(t)}else if(t.classList.contains("platform-chip")){e.preventDefault();selTPlat(t.dataset.plat)}});
-/* ================= 受控发布面板（family 闭环薄壳 UI：业务逻辑全在后端 release.py） ================= */
-var FAM={app:"",apps:[],task:"",stores:["huawei","honor","xiaomi","oppo","vivo","qq"]};
-function cmFam(){var o=$("famOverlay");if(o)o.remove()}
-function showFamilyPanel(){
-api("/api/family/apps").then(function(r){
-FAM.apps=(r&&r.apps)||[];
-if(!FAM.apps.length){toast((r&&r.error)||"family 注册表无应用","err");return}
-if(!FAM.app||!FAM.apps.some(function(a){return a.key===FAM.app}))FAM.app=FAM.apps[0].key;
-renderFamilyPanel()})}
+/* ================= 发布模块（正式导航模块，2026-11-27 拍板：单视觉体系，子页面=新建发布应用/发布任务/发布看板） ================= */
+var FAM={app:"",apps:[],task:"",view:"home",stores:["huawei","honor","xiaomi","oppo","vivo","qq"]};
+function renderSideNav(){
+var items=[["home","总览"],["config","应用配置"],["collector","凭证引导"],["newpub","新建发布应用"],["tasks","发布任务"],["board","发布看板"]];
+$("sideNav").innerHTML='<div class=cat-title>导航</div>'+items.map(function(it){
+return '<div class="app-item'+(FAM.view===it[0]?" active":"")+'" role="button" tabindex="0" onclick="navTo(\''+it[0]+'\')"><span>'+it[1]+'</span></div>'}).join("")
++'<div class=cat-title>应用目录</div>'}
+function navTo(v){
+if(v==="collector"){window.location.href="/collector";return}
+FAM.view=(v==="config")?"home":v;  // 应用配置=主视图（应用详情卡即配置）
+["viewHome","viewNewpub","viewTasks","viewBoard"].forEach(function(id){var e=$(id);if(e)e.classList.add("hide")});
+var map={home:"viewHome",newpub:"viewNewpub",tasks:"viewTasks",board:"viewBoard"};
+$(map[FAM.view]).classList.remove("hide");
+renderSideNav();
+if(FAM.view==="newpub")famRenderNewpub();
+else if(FAM.view==="tasks")famRenderTasks();
+else if(FAM.view==="board")famRenderBoard()}
+function famEnsureApps(cb){
+if(FAM.apps.length){cb();return}
+api("/api/family/apps").then(function(r){FAM.apps=(r&&r.apps)||[];
+if(!FAM.app&&FAM.apps.length)FAM.app=FAM.apps[0].key;cb()})}
 function famAppObj(){return FAM.apps.filter(function(a){return a.key===FAM.app})[0]||{}}
-function renderFamilyPanel(){
-cmFam();
-var h='<div class="overlay" id="famOverlay" onclick="if(event.target===this)cmFam()"><div class="modal" style="--modal-min-w:680px;max-width:94vw;max-height:88vh;overflow-y:auto">'
-+'<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--space-3)"><h3 class="section-title" style="margin:0">受控发布（国内六店）</h3><button class="secondary sm" onclick="cmFam()">关闭</button></div>'
-+'<div class="input-row"><select id="famAppSel" onchange="FAM.app=this.value;FAM.task=\'\';famTab(FAM.curTab||\'pub\')">'
-+FAM.apps.map(function(a){return '<option value="'+esc(a.key)+'"'+(a.key===FAM.app?" selected":"")+'>'+esc(a.name)+'（'+esc(a.package)+'）</option>'}).join("")+'</select></div>'
-+'<div class="l10n-tabs" style="margin-bottom:var(--space-3)">'
-+'<button type="button" class="sm secondary l10n-tab" id="famTabPub" onclick="famTab(\'pub\')">发布</button>'
-+'<button type="button" class="sm secondary l10n-tab" id="famTabArt" onclick="famTab(\'art\')">产物</button>'
-+'<button type="button" class="sm secondary l10n-tab" id="famTabTask" onclick="famTab(\'task\')">任务与审核</button>'
-+'<button type="button" class="sm secondary l10n-tab" id="famTabDoc" onclick="famTab(\'doc\')">凭证诊断</button></div>'
-+'<div id="famBody"></div></div></div>';
-var d=document.createElement("div");d.innerHTML=h;document.body.appendChild(d.firstElementChild);
-famTab("pub")}
-function famTab(t){
-FAM.curTab=t;
-["Pub","Art","Task","Doc"].forEach(function(x){var b=$("famTab"+x);if(b)b.classList.remove("active")});
-var map={pub:"famTabPub",art:"famTabArt",task:"famTabTask",doc:"famTabDoc"};
-var b=$(map[t]);if(b)b.classList.add("active");
-if(t==="pub")famRenderPub();else if(t==="art")famRenderArt();else if(t==="task")famRenderTask();else famRenderDoc()}
-/* ---- 发布页：选市场 → 建任务（前置检查）→ dry-run 验证 → 确认提审 ---- */
-function famRenderPub(){
+function famAppSelHtml(onchg){return '<select onchange="'+onchg+'">'+FAM.apps.map(function(a){
+return '<option value="'+esc(a.key)+'"'+(a.key===FAM.app?" selected":"")+'>'+esc(a.name)+'（'+esc(a.package)+'）</option>'}).join("")+'</select>'}
+var FAM_STORE_LABEL={huawei:"华为",honor:"荣耀",xiaomi:"小米",oppo:"OPPO",vivo:"vivo",qq:"应用宝"};
+
+/* ---- 新建发布应用：选应用 → 选市场渠道 → 传包认包 → 校验 → 产物管理 ---- */
+function famRenderNewpub(){
+famEnsureApps(function(){
+var h='<h2 style="font-size:var(--font-app-name);margin-bottom:var(--space-3)">新建发布应用</h2>'
++'<div class=grid>'
++'<div class=card><h3>① 选择应用</h3><div class="input-row">'+famAppSelHtml("FAM.app=this.value;famRenderNewpub()")+'</div>'
++'<div style="margin-top:var(--space-2)"><button class="sm secondary" onclick="famToggleReg()">登记新应用</button></div>'
++'<div id="famRegForm" class=hide style="margin-top:var(--space-2)">'
++'<div class="input-row"><input id="regKey" placeholder="应用标识（英文，如 demoapp）"></div>'
++'<div class="input-row"><input id="regName" placeholder="应用名称（如 示例应用）"></div>'
++'<div class="input-row"><input id="regPkg" placeholder="包名（如 com.example.demoapp）"></div>'
++'<div class="input-row"><input id="regRepo" placeholder="仓库路径（可选，产物/台账落这里）"></div>'
++'<button class="sm" onclick="famRegister()">验证并登记到注册表</button></div></div>'
++'<div class=card><h3>② 选择市场和渠道</h3><div class="input-row"><select id="famStoreSel">'
++FAM.stores.map(function(st){var ok=(famAppObj().stores||[]).indexOf(st)>=0;
+return '<option value="'+st+'"'+(ok?"":" disabled")+'>'+FAM_STORE_LABEL[st]+'（'+st+'）'+(ok?"":" — 未配置")+'</option>'}).join("")
++'</select></div><div class="k">渠道与市场对齐：包内 manifest CHANNEL 须与所选市场映射一致</div></div>'
++'<div class=card><h3>③ 上传构建产物</h3>'
++'<div class="input-row"><input type="file" id="famFile" accept=".apk" style="flex:1"></div>'
++'<button class="sm" onclick="famUpload()">上传并校验</button>'
++'<div id="famUpOut" style="margin-top:var(--space-2)"></div></div>'
++'</div>'
++'<div class=card style="margin-top:var(--space-3)"><h3>产物管理（'+esc(famAppObj().name||FAM.app)+'）</h3><div id="famArtList"><span class="k">加载中（逐个 sha256 对账）…</span></div></div>';
+$("viewNewpub").innerHTML=h;
+famRenderArtList()})}
+function famToggleReg(){var e=$("famRegForm");e.classList.toggle("hide")}
+function famRegister(){
+var body={key:$("regKey").value.trim(),name:$("regName").value.trim(),package:$("regPkg").value.trim(),repo:$("regRepo").value.trim()};
+if(!body.key||!body.package){toast("应用标识与包名必填","err");return}
+api("/api/family/apps/register",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){
+if(!r||!r.ok){toast((r&&r.error)||"登记失败","err");return}
+toast("已登记到注册表","ok");FAM.apps=[];FAM.app=body.key;famRenderNewpub()})}
+function famUpload(){
+var f=($("famFile").files||[])[0];
+if(!f){toast("请选择 APK 文件","err");return}
+var fd=new FormData();
+fd.append("app",FAM.app);fd.append("store",$("famStoreSel").value);fd.append("file",f);
+$("famUpOut").innerHTML='<span class="k">上传并解析校验中（大包需数十秒）…</span>';
+fetch("/api/family/artifacts/upload",{method:"POST",body:fd}).then(function(r){return r.json()}).then(function(r){
+if(!r||!r.ok){$("famUpOut").innerHTML='<div class="badge err">'+esc((r&&r.error)||"上传失败")+'</div>';return}
+$("famUpOut").innerHTML='<div style="margin-bottom:var(--space-2)">'+r.checks.map(function(c){
+return '<span class="badge ok" style="margin-right:6px">'+esc(c.name)+' ✓</span>'}).join("")+'</div>'
++'<div class="badge ok">已入库：'+esc(r.artifact_id)+'（'+esc(r.version)+'+'+esc(r.build_number)+'，'+esc(r.abi)+'）</div>'
++'<div class="k" style="margin-top:6px">'+esc(r.file_path)+'</div>';
+famRenderArtList()}).catch(function(e){$("famUpOut").innerHTML='<div class="badge err">上传异常: '+esc(String(e))+'</div>'})}
+function famRenderArtList(){
+api("/api/family/artifacts?app="+encodeURIComponent(FAM.app)).then(function(r){
+var el=$("famArtList");if(!el)return;
+if(!r||r.error){el.innerHTML='<div class="badge err">'+esc((r&&r.error)||"加载失败")+'</div>';return}
+var arts=r.artifacts||[];
+if(!arts.length){el.innerHTML='<span class="k">无产物——上传或扫描 dist 目录登记</span>';return}
+el.innerHTML=arts.map(function(a){
+if(a.error)return '<div class="row"><span class="k">'+esc(a.artifact_id)+'</span><span class="v badge err">'+esc(a.error)+'</span></div>';
+var mb=a.size?(a.size/1048576).toFixed(1)+"M":"-";
+return '<div class="row"><span class="k">'+esc(a.channel||"-")+'　'+esc(a.version)+'+'+esc(a.build_number)+'　'+esc(a.abi||"-")+'　'+mb+'</span>'
++'<span class="v"><span class="badge '+(a.reconcile_ok?"ok":"err")+'">'+esc(a.reconcile_reason||"-")+'</span><br><span class="k">sha256 '+esc((a.sha256||"").slice(0,16))+'…</span></span></div>'}).join("")})}
+
+/* ---- 发布任务：建任务（前置检查）→ dry-run → 确认提审；任务列表可接管 ---- */
+function famRenderTasks(){
+famEnsureApps(function(){
 var a=famAppObj();var owned=a.stores||[];
-var h='<div class="card"><h3>① 选择目标市场（只查勾选的市场）</h3><div style="display:flex;gap:var(--space-3);flex-wrap:wrap;padding:var(--space-2) 0">'
-+FAM.stores.map(function(s){var ok=owned.indexOf(s)>=0;
-return '<label style="display:flex;align-items:center;gap:4px;font-size:var(--font-body)'+(ok?"":";opacity:.4")+'"><input type="checkbox" class="famStore" value="'+s+'"'+(ok?"":" disabled")+'> '+s+(ok?"":' <span class="k">(未配置)</span>')+'</label>'}).join("")
+var h='<h2 style="font-size:var(--font-app-name);margin-bottom:var(--space-3)">发布任务</h2>'
++'<div class=card><h3>新建任务（'+esc(a.name||"")+'）</h3>'
++'<div class="input-row">'+famAppSelHtml("FAM.app=this.value;FAM.task='';famRenderTasks()")+'</div>'
++'<div style="display:flex;gap:var(--space-3);flex-wrap:wrap;padding:var(--space-2) 0">'
++FAM.stores.map(function(st){var ok=owned.indexOf(st)>=0;
+return '<label style="display:flex;align-items:center;gap:4px;font-size:var(--font-body)'+(ok?"":";opacity:.4")+'"><input type="checkbox" class="famStore" value="'+st+'"'+(ok?"":" disabled")+'> '+FAM_STORE_LABEL[st]+(ok?"":' <span class="k">(未配置)</span>')+'</label>'}).join("")
 +'</div><div class="input-row"><textarea id="famNotes" rows="2" style="flex:1;background:var(--input-bg);color:var(--txt);border:1px solid var(--hairline);border-radius:var(--radius-md);padding:7px 10px;font-size:var(--font-body)" placeholder="更新说明（提审时传给商店）"></textarea></div>'
 +'<div style="display:flex;gap:var(--space-2);flex-wrap:wrap"><button class="sm" onclick="famCreate()">创建任务并前置检查</button>'
-+(FAM.task?'<button class="sm secondary" onclick="famDryRun()">dry-run 验证</button><button class="sm" style="background:var(--warn)" onclick="famSubmit()">确认提审</button>':"")
++(FAM.task?'<button class="sm secondary" onclick="famDryRun()">dry-run 验证</button><button class="sm" style="background:var(--warn)" onclick="famSubmit()">确认提审</button><span class="badge">当前任务 '+esc(FAM.task)+'</span>':"")
 +'</div><div id="famPubOut" style="margin-top:var(--space-2)"></div></div>'
-+'<div class="card" style="margin-top:var(--space-3)"><h3>继续已有任务</h3><div id="famResume"><span class="k">加载中…</span></div></div>';
-$("famBody").innerHTML=h;
++'<div class=card style="margin-top:var(--space-3)"><h3>任务列表</h3><div id="famTaskList"><span class="k">加载中…</span></div></div>';
+$("viewTasks").innerHTML=h;
+famTaskList()})}
+function famTaskList(){
 api("/api/family/release/status").then(function(r){
-var el=$("famResume");if(!el)return;
+var el=$("famTaskList");if(!el)return;
 var ts=((r&&r.tasks)||[]).filter(function(t){return t.task_id.indexOf("rt-"+FAM.app+"-")===0});
-if(!ts.length){el.innerHTML='<span class="k">无历史任务</span>';return}
+if(!ts.length){el.innerHTML='<span class="k">无任务</span>';return}
 el.innerHTML=ts.map(function(t){
-return '<div class="row"><span class="k">'+esc(t.task_id)+'</span><span class="v"><span class="badge">'+esc(t.status)+'</span> <button class="mini-btn" onclick="famPickTask(\''+esc(t.task_id)+'\')">接管</button></span></div>'}).join("")})}
-function famPickTask(id){FAM.task=id;famRenderPub();$("famPubOut").innerHTML='<div class="badge ok">已接管任务 '+esc(id)+'，可直接 dry-run 验证或确认提审</div>'}
+var items=(t.items||[]).map(function(i){return esc(i.store.split("-").pop())+":"+esc(i.status)}).join("　");
+return '<div class="row"><span class="k">'+esc(t.task_id)+'<br>'+esc(t.name||"")+'</span>'
++'<span class="v"><span class="badge">'+esc(t.status)+'</span> '+items+' <button class="mini-btn" onclick="famPickTask(\''+esc(t.task_id)+'\')">接管</button></span></div>'}).join("")})}
+function famPickTask(id){FAM.task=id;famRenderTasks();
+$("famPubOut").innerHTML='<div class="badge ok">已接管任务 '+esc(id)+'，可 dry-run 验证或确认提审</div>'}
 function famSelStores(){return Array.prototype.map.call(document.querySelectorAll(".famStore:checked"),function(c){return c.value})}
 function famCreate(){
 var stores=famSelStores();
@@ -817,11 +887,10 @@ $("famPubOut").innerHTML='<span class="k">创建中（产物对账 sha256 校验
 api("/api/family/release/create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({app:FAM.app,stores:stores})}).then(function(r){
 if(!r||!r.ok){$("famPubOut").innerHTML='<div class="badge err">'+esc((r&&r.error)||"创建失败")+'</div>';return}
 FAM.task=r.task_id;
+famRenderTasks();
 $("famPubOut").innerHTML='<div class="badge ok">任务已创建：'+esc(r.task_id)+'</div>'
 +r.items.map(function(it){return '<div class="row"><span class="k">'+esc(it.store)+' '+esc(it.version)+'</span><span class="v">'+esc(it.reconcile)+'</span></div>'}).join("")
-+'<div class="k" style="margin-top:var(--space-2)">下一步：dry-run 验证 → 确认提审</div>';
-famRenderPubKeepOut()})}
-function famRenderPubKeepOut(){var out=$("famPubOut").innerHTML;famRenderPub();$("famPubOut").innerHTML=out}
++'<div class="k" style="margin-top:var(--space-2)">下一步：dry-run 验证 → 确认提审</div>'})}
 function famDryRun(){
 if(!FAM.task){toast("先创建或接管任务","err");return}
 $("famPubOut").innerHTML='<span class="k">dry-run 验证中（守卫+适配器全链路，零落盘）…</span>';
@@ -842,36 +911,43 @@ h+='<div class="row"><span class="k">'+esc(x.store)+'</span><span class="v">'+(x
 +(x.remote_reference?' <span class="k">单号 '+esc(x.remote_reference)+'</span>':"")
 +'<br><span class="k">守卫：'+esc(x.guard||"-")+(x.ledger_writeback?'｜台账回写：'+esc(x.ledger_writeback):"")+'</span></span></div>'});
 if((r.skipped_submitted||[]).length)h+='<div class="k">⏭ 已提交跳过（防重复）：'+esc(r.skipped_submitted.join(", "))+'</div>';
-if(!dry&&r.task_status)h+='<div class="k">任务状态：'+esc(r.task_status)+'（到「任务与审核」页跟踪三证链）</div>';
+if(!dry&&r.task_status)h+='<div class="k">任务状态：'+esc(r.task_status)+'（到「发布看板」跟踪三证链）</div>';
 $("famPubOut").innerHTML=h}
-/* ---- 产物页 ---- */
-function famRenderArt(){
-$("famBody").innerHTML='<div class="card"><h3>构建产物（'+esc(FAM.app)+'）</h3><div id="famArtList"><span class="k">加载中（逐个 sha256 对账）…</span></div></div>';
-api("/api/family/artifacts?app="+encodeURIComponent(FAM.app)).then(function(r){
-var el=$("famArtList");if(!el)return;
-if(!r||r.error){el.innerHTML='<div class="badge err">'+esc((r&&r.error)||"加载失败")+'</div>';return}
-var arts=r.artifacts||[];
-if(!arts.length){el.innerHTML='<span class="k">无产物——先扫描 dist 目录登记</span>';return}
-el.innerHTML=arts.map(function(a){
-if(a.error)return '<div class="row"><span class="k">'+esc(a.artifact_id)+'</span><span class="v badge err">'+esc(a.error)+'</span></div>';
-var mb=a.size?(a.size/1048576).toFixed(1)+"M":"-";
-return '<div class="row"><span class="k">'+esc(a.channel||"-")+'　'+esc(a.version)+'+'+esc(a.build_number)+'　'+esc(a.abi||"-")+'　'+mb+'</span>'
-+'<span class="v"><span class="badge '+(a.reconcile_ok?"ok":"err")+'">'+esc(a.reconcile_reason||"-")+'</span><br><span class="k">sha256 '+esc((a.sha256||"").slice(0,16))+'…</span></span></div>'}).join("")})}
-/* ---- 任务与审核页 ---- */
-function famRenderTask(){
-$("famBody").innerHTML='<div class="card"><h3>发布任务</h3><div id="famTaskList"><span class="k">加载中…</span></div></div><div id="famTaskDetail"></div>';
+
+/* ---- 发布看板：任务×审核三证链 + 凭证诊断 ---- */
+function famRenderBoard(){
+famEnsureApps(function(){
+var h='<h2 style="font-size:var(--font-app-name);margin-bottom:var(--space-3)">发布看板</h2>'
++'<div class=card><h3>应用 × 市场总览</h3><div id="famMatrix"><span class="k">加载中…</span></div></div>'
++'<div class=card style="margin-top:var(--space-3)"><h3>任务与审核（'+esc(famAppObj().name||FAM.app)+'）</h3>'
++'<div class="input-row">'+famAppSelHtml("FAM.app=this.value;famRenderBoard()")+'</div>'
++'<div id="famBoardTasks"><span class="k">加载中…</span></div><div id="famTaskDetail"></div></div>'
++'<div class=card style="margin-top:var(--space-3)"><h3>凭证诊断</h3>'
++'<div style="display:flex;gap:var(--space-2);margin-bottom:var(--space-2)"><button class="sm" onclick="famDocRun()">立即诊断（六店只读）</button><button class="sm secondary" onclick="famDocHistory()">历史记录</button></div>'
++'<div id="famDocOut"><span class="k">诊断结果带时间戳落盘，可追溯</span></div></div>';
+$("viewBoard").innerHTML=h;
+famBoardTasks();famMatrix()})}
+function famMatrix(){
 api("/api/family/release/status").then(function(r){
-var el=$("famTaskList");if(!el)return;
+var el=$("famMatrix");if(!el)return;
+var ts=(r&&r.tasks)||[];
+if(!ts.length){el.innerHTML='<span class="k">暂无发布任务——到「发布任务」创建</span>';return}
+el.innerHTML=ts.map(function(t){
+var items=(t.items||[]).map(function(i){return esc(i.store.split("-").pop())+":"+esc(i.status)}).join("　");
+return '<div class="row"><span class="k">'+esc(t.name||t.task_id)+'</span><span class="v"><span class="badge">'+esc(t.status)+'</span> '+items+'</span></div>'}).join("")})}
+function famBoardTasks(){
+api("/api/family/release/status").then(function(r){
+var el=$("famBoardTasks");if(!el)return;
 var ts=((r&&r.tasks)||[]).filter(function(t){return t.task_id.indexOf("rt-"+FAM.app+"-")===0});
 if(!ts.length){el.innerHTML='<span class="k">无任务</span>';return}
 el.innerHTML=ts.map(function(t){
 var items=(t.items||[]).map(function(i){return esc(i.store.split("-").pop())+":"+esc(i.status)}).join("　");
-return '<div class="row"><span class="k">'+esc(t.task_id)+'<br><span class="k">'+esc(t.name||"")+'</span></span>'
+return '<div class="row"><span class="k">'+esc(t.task_id)+'<br>'+esc(t.name||"")+'</span>'
 +'<span class="v"><span class="badge">'+esc(t.status)+'</span> '+items+' <button class="mini-btn" onclick="famTaskDetail(\''+esc(t.task_id)+'\')">三证链</button></span></div>'}).join("")})}
 function famTaskDetail(id){
 $("famTaskDetail").innerHTML='<div class="card" style="margin-top:var(--space-3)"><h3>三证链回查（实时查询商店）</h3><span class="k">查询中…</span></div>';
 api("/api/family/release/status?task="+encodeURIComponent(id)).then(function(r){
-if(!r||r.error){$("famTaskDetail").innerHTML='<div class="card" style="margin-top:var(--space-3)"><div class="badge err">'+esc((r&&r.error)||"查询失败")+'</div></div>';return}
+if(!r||r.error){$("famTaskDetail").innerHTML='<div class="badge err" style="margin-top:var(--space-3)">'+esc((r&&r.error)||"查询失败")+'</div>';return}
 var h='<div class="card" style="margin-top:var(--space-3)"><h3>'+esc(id)+'　父状态：'+esc(r.task_status)+'</h3>';
 (r.stores||[]).forEach(function(s){
 var ev=s.evidence||{};
@@ -879,12 +955,6 @@ h+='<div class="row"><span class="k">'+esc(s.store)+'</span><span class="v"><spa
 +(s.reason?'<br><span class="k">原因：'+esc(s.reason)+'</span>':"")
 +'<br><span class="k">①'+esc(ev["1_submit_ref"]||"-")+'</span><br><span class="k">②'+esc(ev["2_review_state"]||"-")+'</span><br><span class="k">③'+esc(ev["3_code_live"]||"-")+'</span></span></div>'});
 $("famTaskDetail").innerHTML=h+'</div>'})}
-/* ---- 凭证诊断页 ---- */
-function famRenderDoc(){
-$("famBody").innerHTML='<div class="card"><h3>凭证诊断（'+esc(FAM.app)+'）</h3>'
-+'<div style="display:flex;gap:var(--space-2);margin-bottom:var(--space-2)"><button class="sm" onclick="famDocRun()">立即诊断（六店只读验证）</button><button class="sm secondary" onclick="famDocHistory()">历史记录</button></div>'
-+'<div id="famDocOut"><span class="k">诊断结果带时间戳落盘，可追溯</span></div></div>';
-}
 function famDocRun(){
 $("famDocOut").innerHTML='<span class="k">六店并发诊断中（约 10-30 秒）…</span>';
 api("/api/family/doctor?app="+encodeURIComponent(FAM.app)).then(function(r){
@@ -900,6 +970,7 @@ var rows=((r&&r.history)||[]).filter(function(x){return x.app===FAM.app});
 if(!rows.length){$("famDocOut").innerHTML='<span class="k">无诊断记录</span>';return}
 $("famDocOut").innerHTML=rows.map(function(x){
 return '<div class="row"><span class="k">'+esc(x.time)+'（'+esc(x.source)+'）</span><span class="v"><span class="badge '+(x.all_passed?"ok":"err")+'">'+x.verified+'/'+x.total+'</span></span></div>'}).join("")})}
+renderSideNav();
 ld();
 </script>
 </body>

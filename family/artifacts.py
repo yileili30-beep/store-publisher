@@ -42,6 +42,99 @@ def store_for_channel(channel: Optional[str]) -> Optional[str]:
     return CHANNEL_TO_STORE.get(channel)
 
 
+def ingest_apk(app_key: str, app: Dict, store: str, tmp_path: str, orig_name: str,
+               creds: Optional[Dict] = None) -> Dict:
+    """上传 APK 认包入库（2026-11-27 拍板链路①-⑤：选应用→选市场→传包→比对→保存）。
+
+    解析真实元数据（包名/版本/versionCode/manifest CHANNEL/ABI/sha256）
+    → 与所选应用和市场比对：包名、渠道**硬阻断**（不过不落任何痕迹）；
+    版本守卫为信息级（查询失败不拦——提交时 guard 仍 fail-closed；
+    确定不过（code ≤ 线上最大）则拦截：永远发不出去的包不入可发布产物库）。
+    全过 → 落 dist 标准命名 + artifacts.json 登记 + 台账入账（type=UPLOAD 来源可辨）。
+    """
+    import hashlib
+    import shutil
+    from app_store.apk_meta import parse_apk
+    from .dist_scan import apk_abis, abi_kind, apk_manifest_channel
+
+    meta = parse_apk(tmp_path)  # 非法 APK 在此抛 StoreError
+    checks: List[Dict] = []
+
+    # ④-a 预期包名比对（硬阻断——上游老链路"警告但仍保存"缺陷的根治）
+    if meta["package_name"] != app["package"]:
+        raise ValueError(
+            f"包名不匹配：APK 内={meta['package_name']} ≠ 应用「{app.get('name', app_key)}」"
+            f"配置={app['package']}——已拦截，未保存")
+    checks.append({"name": "包名匹配", "ok": True, "detail": meta["package_name"]})
+
+    # ④-b 预期渠道比对（manifest 真实渠道优先，文件名兜底；硬阻断）
+    channel = apk_manifest_channel(tmp_path) or (parse_channel(orig_name) or "")
+    if not channel:
+        raise ValueError("未解析到渠道标识（manifest 无 CHANNEL，文件名亦无 -honor 等后缀）"
+                         "——无法映射市场，已拦截，未保存")
+    mapped = store_for_channel(channel)
+    if str(mapped) != store:
+        raise ValueError(f"渠道不匹配：包内渠道={channel}（映射市场 {mapped}）≠ 所选市场={store}"
+                         f"——已拦截，未保存")
+    checks.append({"name": "渠道匹配", "ok": True, "detail": f"{channel} → {store}"})
+
+    # ④-c 版本守卫（信息级比对；确定性失败才拦截）
+    guard_row: Dict = {"name": "版本守卫", "ok": True, "detail": "未验证（凭证/网络不可用，提交时仍强制校验）"}
+    code = int(meta.get("version_code") or 0)
+    if creds:
+        try:
+            from .guard import guard as run_guard
+            g = run_guard(creds, meta["package_name"], code, stores=[store])
+            if g["ok"]:
+                guard_row = {"name": "版本守卫", "ok": True, "detail": g["message"]}
+            elif g.get("unverified"):
+                guard_row = {"name": "版本守卫", "ok": True,
+                             "detail": f"未验证（{','.join(g['unverified'])} 查询失败，提交时仍强制校验）"}
+            else:
+                raise ValueError(f"版本守卫拦截：{g['message']}——已拦截，未保存")
+        except ValueError:
+            raise
+        except Exception:  # noqa: BLE001 查询异常按未验证放行（提交时 fail-closed 兜底）
+            pass
+    checks.append(guard_row)
+
+    # ⑤ 保存：dist 标准命名落盘（同渠道同版本重传=覆盖，sha256 重算）
+    dist_dir = Path(os.path.expanduser(app.get("repo", ""))) / (app.get("dist") or "dist/android")
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    dest = dist_dir / f"{app.get('name', app_key)}V{meta['version_name']}-{channel}.apk"
+    shutil.copyfile(tmp_path, dest)
+    h = hashlib.sha256()
+    with open(dest, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    sha = h.hexdigest()
+    checks.append({"name": "SHA256", "ok": True, "detail": f"{sha[:16]}…"})
+
+    artifact = Artifact(
+        artifact_id=f"{app_key}-{channel}-{code}", platform_app_id=f"{app_key}-android",
+        artifact_type="apk", version=meta["version_name"] or "", build_number=str(code),
+        package_identifier=meta["package_name"], file_path=str(dest),
+        channel=channel, abi=abi_kind(apk_abis(str(dest))),
+        created_at=datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
+    save_artifacts([artifact], ARTIFACTS_PATH)  # 显式传路径：调用期查模块全局，测试可 monkeypatch
+
+    # 台账入账（"包"的账：上传来源可辨；reconcile 免豁免直过）
+    ledger = Path(os.path.expanduser(app.get("repo", ""))) / "build-log.jsonl"
+    row = {"batch": f"upload-{datetime.now().strftime('%Y%m%d%H%M%S')}",
+           "app": app.get("name", app_key), "platform": "android", "channel": channel,
+           "type": "TEST" if code >= 9000 else "RELEASE",
+           "version": artifact.version, "code": code,
+           "time": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+           "artifact": str(dest), "sha256": sha, "store_status": "未上架"}
+    with open(ledger, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    return {"artifact_id": artifact.artifact_id, "file_path": str(dest),
+            "version": artifact.version, "build_number": artifact.build_number,
+            "channel": channel, "store": store, "abi": artifact.abi,
+            "sha256": sha, "label": meta.get("label") or "", "checks": checks}
+
+
 def scan_to_artifacts(dist_dir: str, product_id: str,
                       platform_app_id: str) -> List[Artifact]:
     """扫描目录 → Artifact 列表（channel 未匹配时置空由人工确认）。"""

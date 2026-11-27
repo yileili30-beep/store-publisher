@@ -37,6 +37,26 @@ def abi_kind(abis: List[str]) -> str:
     return "no-native-lib"
 
 
+def apk_manifest_channel(path: str) -> str:
+    """从 APK manifest meta-data 读真实渠道标识（CHANNEL），无则返回空串。
+
+    渠道包由 manifestPlaceholders 注入（构建期写入），比文件名可靠——
+    文件可改名，manifest 改不了（2026-11-27 上传认包链路拍板：解析真实元数据）。
+    """
+    try:
+        import logging
+        logging.getLogger("androguard").setLevel(logging.ERROR)
+        from androguard.core.apk import APK
+        apk = APK(path)
+        ns = "{http://schemas.android.com/apk/res/android}"
+        for md in apk.get_android_manifest_xml().iter("meta-data"):
+            if md.get(ns + "name") == "CHANNEL":
+                return (md.get(ns + "value") or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
 def scan_dir(dist_dir: str) -> List[Dict]:
     """扫描目录下全部 .apk，返回元信息列表（按文件名排序）。"""
     d = Path(dist_dir).expanduser()

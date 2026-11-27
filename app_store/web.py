@@ -350,6 +350,42 @@ def _read_body(handler: BaseHTTPRequestHandler) -> Dict[str, Any]:
 _UPLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024  # 单文件上传上限 2GB（email 解析需整包读入内存，峰值约 2 倍）
 
 
+def _parse_family_upload(handler: BaseHTTPRequestHandler) -> tuple:
+    """family 认包上传的 multipart 解析：返回 ({app, store}, filename, file_bytes)。"""
+    from email.parser import BytesParser
+    from email.policy import default as email_policy
+
+    ctype = handler.headers.get("Content-Type", "")
+    if "multipart/form-data" not in ctype:
+        raise StoreError("Content-Type 须为 multipart/form-data")
+    try:
+        length = int(handler.headers.get("Content-Length") or "0")
+    except (TypeError, ValueError):
+        raise StoreError("非法的 Content-Length")
+    if length <= 0:
+        raise StoreError("上传内容为空")
+    if length > _UPLOAD_MAX_BYTES:
+        raise StoreError(f"文件过大（上限 {_UPLOAD_MAX_BYTES // 1024 // 1024}MB）")
+    body = handler.rfile.read(length)
+    raw = b"Content-Type: " + ctype.encode("latin-1") + b"\r\n\r\n" + body
+    try:
+        msg = BytesParser(policy=email_policy).parsebytes(raw)
+    except Exception as e:
+        raise StoreError(f"上传解析失败: {e}")
+    fields: Dict[str, str] = {}
+    filename, data = "", b""
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition") or ""
+        if name == "file":
+            filename = part.get_filename() or ""
+            data = part.get_payload(decode=True) or b""
+        elif name in ("app", "store"):
+            fields[name] = (part.get_payload(decode=True) or b"").decode("utf-8", "replace").strip()
+    if not filename.lower().endswith(".apk"):
+        raise StoreError(f"仅支持 .apk 文件，收到 {filename or '空文件名'}")
+    return fields, filename, data
+
+
 def _parse_multipart_upload(handler: BaseHTTPRequestHandler) -> tuple:
     """解析 multipart/form-data 上传（cgi 模块已在 Python 3.13 移除，改用 email 解析）。
 
@@ -1350,6 +1386,7 @@ _AUDIT_PATHS = {
     "/api/apps/update", "/api/release-now", "/api/tasks/stop", "/api/tasks/clear",
     "/api/users", "/api/users/update", "/api/users/delete",
     "/api/family/release/create", "/api/family/release/submit", "/api/family/apps/register",
+    "/api/family/artifacts/upload",
 }
 _AUDIT_ACTION_NAMES = {
     "/api/login": "登录", "/api/logout": "退出登录", "/api/publish": "发布应用",
@@ -1358,7 +1395,7 @@ _AUDIT_ACTION_NAMES = {
     "/api/tasks/clear": "清空发布历史",
     "/api/users": "新增用户", "/api/users/update": "修改用户", "/api/users/delete": "删除用户",
     "/api/family/release/create": "创建发布任务", "/api/family/release/submit": "受控提审",
-    "/api/family/apps/register": "登记应用到注册表",
+    "/api/family/apps/register": "登记应用到注册表", "/api/family/artifacts/upload": "认包上传产物",
 }
 
 
@@ -1690,6 +1727,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/build/upload":
                 # 上传解析/校验失败也要返回 JSON 错误，不能让连接直接断开
                 return self._api_build_upload()
+            if path == "/api/family/artifacts/upload":
+                return self._api_family_artifacts_upload()
             body = _read_body(self)
             if path == "/api/login":
                 return self._api_login(body)
@@ -2745,6 +2784,43 @@ class Handler(BaseHTTPRequestHandler):
             return _json_response(self, query_task_status(reg, task_id, creds))
         except ValueError as e:
             return _json_response(self, {"error": str(e)}, 404)
+
+    def _api_family_artifacts_upload(self):
+        """认包上传（域3 链路①-⑤）：multipart 字段 app/store/file。
+        薄壳：临时落盘 → family.artifacts.ingest_apk（解析/比对/入库全在引擎层）→ 清临时文件。"""
+        import tempfile
+        from family.apps import get_app
+        from family.artifacts import ingest_apk
+        try:
+            fields, filename, data = _parse_family_upload(self)
+        except StoreError as e:
+            return _json_response(self, {"ok": False, "error": str(e)}, 400)
+        app_key = (fields.get("app") or "").strip()
+        store = (fields.get("store") or "").strip()
+        if not app_key or not store or not data:
+            return _json_response(self, {"ok": False, "error": "缺 app/store/file 字段"}, 400)
+        try:
+            app = get_app(app_key)
+        except KeyError as e:
+            return _json_response(self, {"ok": False, "error": str(e)}, 404)
+        try:
+            creds = load_credentials(self.credentials_path)
+        except Exception:  # noqa: BLE001 无凭证仍可上传（版本守卫降级为未验证）
+            creds = None
+        tmp = tempfile.NamedTemporaryFile(suffix=".apk", delete=False)
+        try:
+            tmp.write(data)
+            tmp.close()
+            out = ingest_apk(app_key, app, store, tmp.name,
+                             os.path.basename(filename or "upload.apk"), creds=creds)
+        except (ValueError, StoreError) as e:
+            return _json_response(self, {"ok": False, "error": str(e)}, 400)
+        finally:
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+        return _json_response(self, {"ok": True, **out})
 
     def _api_family_apps_register(self, body: Dict[str, Any]):
         """collector 验证通过后登记应用到注册表覆盖层（域1：信息可复用，零手改代码）。"""
