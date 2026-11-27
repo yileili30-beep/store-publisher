@@ -1729,6 +1729,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._api_build_upload()
             if path == "/api/family/artifacts/upload":
                 return self._api_family_artifacts_upload()
+            if path == "/api/family/artifacts/inspect":
+                return self._api_family_artifacts_inspect()
             body = _read_body(self)
             if path == "/api/login":
                 return self._api_login(body)
@@ -2784,6 +2786,30 @@ class Handler(BaseHTTPRequestHandler):
             return _json_response(self, query_task_status(reg, task_id, creds))
         except ValueError as e:
             return _json_response(self, {"error": str(e)}, 404)
+
+    def _api_family_artifacts_inspect(self):
+        """认包识别（主流程前两步）：multipart 只带 file → 解析+匹配，纯读零落盘。"""
+        import tempfile
+        from family.artifacts import inspect_apk
+        try:
+            _fields, filename, data = _parse_family_upload(self)
+        except StoreError as e:
+            return _json_response(self, {"ok": False, "error": str(e)}, 400)
+        if not data:
+            return _json_response(self, {"ok": False, "error": "缺 file 字段"}, 400)
+        tmp = tempfile.NamedTemporaryFile(suffix=".apk", delete=False)
+        try:
+            tmp.write(data)
+            tmp.close()
+            out = inspect_apk(tmp.name, os.path.basename(filename or "upload.apk"))
+        except StoreError as e:
+            return _json_response(self, {"ok": False, "error": str(e)}, 400)
+        finally:
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+        return _json_response(self, {"ok": True, **out})
 
     def _api_family_artifacts_upload(self):
         """认包上传（域3 链路①-⑤）：multipart 字段 app/store/file。

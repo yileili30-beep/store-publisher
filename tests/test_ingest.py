@@ -89,3 +89,20 @@ def test_guard_query_failure_passes_with_badge(env, monkeypatch):
     out = _ingest(env, creds={"fake": 1})
     guard_check = [c for c in out["checks"] if c["name"] == "版本守卫"][0]
     assert guard_check["ok"] is True and "未验证" in guard_check["detail"]
+
+
+def test_inspect_identifies_app_channel_store(env, monkeypatch):
+    """主流程前两步：纯解析识别应用/渠道/推荐市场，零落盘零网络。"""
+    from family.artifacts import inspect_apk
+    out = inspect_apk(env["src"], "示例应用V1.3.0-honor.apk")
+    assert out["package"] == "com.example.growth"
+    assert out["channel"] == "honor" and out["recommended_store"] == "honor"
+    assert out["matched_app"]["key"] == "demoapp"
+    assert not (env["tmp"] / "repo" / "dist").exists()  # 识别零落盘
+
+
+def test_inspect_unknown_package_returns_none_app(env):
+    env["state"]["package"] = "com.example.unknown"
+    from family.artifacts import inspect_apk
+    out = inspect_apk(env["src"], "x.apk")
+    assert out["matched_app"] is None  # 前端据此引导登记新应用

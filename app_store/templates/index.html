@@ -794,31 +794,54 @@ function famAppSelHtml(onchg){return '<select onchange="'+onchg+'">'+FAM.apps.ma
 return '<option value="'+esc(a.key)+'"'+(a.key===FAM.app?" selected":"")+'>'+esc(a.name)+'（'+esc(a.package)+'）</option>'}).join("")+'</select>'}
 var FAM_STORE_LABEL={huawei:"华为",honor:"荣耀",xiaomi:"小米",oppo:"OPPO",vivo:"vivo",qq:"应用宝"};
 
-/* ---- 新建发布应用：选应用 → 选市场渠道 → 传包认包 → 校验 → 产物管理 ---- */
+/* ---- 新建发布应用（主流程拍板：上传→识别应用→识别渠道→推荐市场→用户确认→校验入库） ---- */
 function famRenderNewpub(){
 famEnsureApps(function(){
 var h='<h2 style="font-size:var(--font-app-name);margin-bottom:var(--space-3)">新建发布应用</h2>'
-+'<div class=grid>'
-+'<div class=card><h3>① 选择应用</h3><div class="input-row">'+famAppSelHtml("FAM.app=this.value;famRenderNewpub()")+'</div>'
-+'<div style="margin-top:var(--space-2)"><button class="sm secondary" onclick="famToggleReg()">登记新应用</button></div>'
-+'<div id="famRegForm" class=hide style="margin-top:var(--space-2)">'
-+'<div class="input-row"><input id="regKey" placeholder="应用标识（英文，如 demoapp）"></div>'
-+'<div class="input-row"><input id="regName" placeholder="应用名称（如 示例应用）"></div>'
-+'<div class="input-row"><input id="regPkg" placeholder="包名（如 com.example.demoapp）"></div>'
-+'<div class="input-row"><input id="regRepo" placeholder="仓库路径（可选，产物/台账落这里）"></div>'
-+'<button class="sm" onclick="famRegister()">验证并登记到注册表</button></div></div>'
-+'<div class=card><h3>② 选择市场和渠道</h3><div class="input-row"><select id="famStoreSel">'
-+FAM.stores.map(function(st){var ok=(famAppObj().stores||[]).indexOf(st)>=0;
-return '<option value="'+st+'"'+(ok?"":" disabled")+'>'+FAM_STORE_LABEL[st]+'（'+st+'）'+(ok?"":" — 未配置")+'</option>'}).join("")
-+'</select></div><div class="k">渠道与市场对齐：包内 manifest CHANNEL 须与所选市场映射一致</div></div>'
-+'<div class=card><h3>③ 上传构建产物</h3>'
-+'<div class="input-row"><input type="file" id="famFile" accept=".apk" style="flex:1"></div>'
-+'<button class="sm" onclick="famUpload()">上传并校验</button>'
-+'<div id="famUpOut" style="margin-top:var(--space-2)"></div></div>'
-+'</div>'
-+'<div class=card style="margin-top:var(--space-3)"><h3>产物管理（'+esc(famAppObj().name||FAM.app)+'）</h3><div id="famArtList"><span class="k">加载中（逐个 sha256 对账）…</span></div></div>';
++'<div class=card><h3>① 上传 APK（系统自动认包）</h3>'
++'<div class="input-row"><input type="file" id="famFile" accept=".apk" style="flex:1" onchange="famInspect()"></div>'
++'<div id="famInsOut"><span class="k">选择文件后自动识别：应用、版本、渠道、推荐市场</span></div></div>'
++'<div id="famConfirm"></div>'
++'<div class=card style="margin-top:var(--space-3)"><h3>产物管理（<span id="famArtApp">'+esc(famAppObj().name||FAM.app||"未选应用")+'</span>）</h3><div id="famArtList"><span class="k">加载中（逐个 sha256 对账）…</span></div></div>';
 $("viewNewpub").innerHTML=h;
-famRenderArtList()})}
+if(FAM.app)famRenderArtList()})}
+function famInspect(){
+var f=($("famFile").files||[])[0];
+if(!f)return;
+$("famInsOut").innerHTML='<span class="k">解析中（'+esc(f.name)+'，大包需十几秒）…</span>';
+$("famConfirm").innerHTML="";
+var fd=new FormData();fd.append("file",f);
+fetch("/api/family/artifacts/inspect",{method:"POST",body:fd}).then(function(r){return r.json()}).then(function(r){
+if(!r||!r.ok){$("famInsOut").innerHTML='<div class="badge err">'+esc((r&&r.error)||"识别失败")+'</div>';return}
+FAM.inspected=r;
+var ma=r.matched_app;
+if(ma){FAM.app=ma.key;var t=$("famArtApp");if(t)t.textContent=ma.name||ma.key;famRenderArtList()}
+$("famInsOut").innerHTML='<div class="row"><span class="k">包名</span><span class="v">'+esc(r.package)+'</span></div>'
++'<div class="row"><span class="k">版本</span><span class="v">'+esc(r.version_name)+'+'+esc(String(r.version_code))+'（'+esc(r.abi)+'）</span></div>'
++'<div class="row"><span class="k">渠道标识</span><span class="v">'+(r.channel?esc(r.channel):'<span style="color:var(--err)">未识别</span>')+'</span></div>'
++'<div class="row"><span class="k">识别应用</span><span class="v">'+(ma?'<span class="badge ok">'+esc(ma.name)+'（'+esc(ma.key)+'）</span>':'<span class="badge err">注册表无此包名</span>')+'</span></div>';
+famRenderConfirm()})}
+function famRenderConfirm(){
+var r=FAM.inspected||{};var ma=r.matched_app;
+var owned=ma?(ma.stores||[]):[];
+var h='<div class=card style="margin-top:var(--space-3)"><h3>② 确认应用与市场（可手动更改）</h3>'
++'<div class="input-row"><span class="k" style="min-width:56px">应用</span>'+famAppSelHtml("FAM.app=this.value")+'</div>';
+if(!ma)h+='<div class="k" style="margin-bottom:var(--space-2)">该包名未登记——可在下方直接登记新应用（包名已自动带入）</div>'
++'<div style="margin-bottom:var(--space-2)"><button class="sm secondary" onclick="famToggleReg()">登记新应用</button></div>'
++'<div id="famRegForm" class=hide style="margin-bottom:var(--space-2)">'
++'<div class="input-row"><input id="regKey" placeholder="应用标识（英文，如 demoapp）"></div>'
++'<div class="input-row"><input id="regName" placeholder="应用名称（如 示例应用）" value="'+esc(r.label||"")+'"></div>'
++'<div class="input-row"><input id="regPkg" placeholder="包名" value="'+esc(r.package||"")+'"></div>'
++'<div class="input-row"><input id="regRepo" placeholder="仓库路径（可选，产物/台账落这里）"></div>'
++'<button class="sm" onclick="famRegister()">验证并登记到注册表</button></div>';
+h+='<div class="input-row"><span class="k" style="min-width:56px">市场</span><select id="famStoreSel">'
++FAM.stores.map(function(st){var rec=st===r.recommended_store;
+return '<option value="'+st+'"'+(rec?" selected":"")+'>'+FAM_STORE_LABEL[st]+'（'+st+'）'+(rec?" — 按渠道推荐":"")+'</option>'}).join("")
++'</select></div>'
++(r.channel&&r.recommended_store?'':'<div class="badge err" style="margin-bottom:var(--space-2)">未识别到渠道，请手动选择市场（入库时将再次校验）</div>')
++'<div style="margin-top:var(--space-2)"><button class="sm" onclick="famUpload()">确认入库（校验后保存）</button></div>'
++'<div id="famUpOut" style="margin-top:var(--space-2)"></div></div>';
+$("famConfirm").innerHTML=h}
 function famToggleReg(){var e=$("famRegForm");e.classList.toggle("hide")}
 function famRegister(){
 var body={key:$("regKey").value.trim(),name:$("regName").value.trim(),package:$("regPkg").value.trim(),repo:$("regRepo").value.trim()};

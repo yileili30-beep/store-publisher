@@ -42,6 +42,33 @@ def store_for_channel(channel: Optional[str]) -> Optional[str]:
     return CHANNEL_TO_STORE.get(channel)
 
 
+def inspect_apk(tmp_path: str, orig_name: str) -> Dict:
+    """认包识别（主流程前两步：自动识别应用 + 自动识别渠道 + 推荐市场）。
+
+    纯解析零落盘零网络：包名去注册表认应用，manifest CHANNEL 映射推荐市场。
+    认不出应用（matched_app=None）由前端引导登记新应用；推荐市场用户可手改，
+    最终仍以 ingest_apk 的硬校验为准（识别是推荐，入库是裁决）。
+    """
+    from app_store.apk_meta import parse_apk
+    from .apps import FAMILY_APPS
+    from .dist_scan import apk_abis, abi_kind, apk_manifest_channel
+
+    meta = parse_apk(tmp_path)
+    channel = apk_manifest_channel(tmp_path) or (parse_channel(orig_name) or "")
+    store = store_for_channel(channel)
+    matched = None
+    for key, a in FAMILY_APPS.items():
+        if a.get("package") == meta["package_name"]:
+            matched = {"key": key, "name": a.get("name"),
+                       "stores": sorted((a.get("stores") or {}).keys())}
+            break
+    return {"package": meta["package_name"], "version_name": meta.get("version_name") or "",
+            "version_code": int(meta.get("version_code") or 0),
+            "label": meta.get("label") or "", "channel": channel,
+            "recommended_store": str(store or ""), "matched_app": matched,
+            "abi": abi_kind(apk_abis(tmp_path))}
+
+
 def ingest_apk(app_key: str, app: Dict, store: str, tmp_path: str, orig_name: str,
                creds: Optional[Dict] = None) -> Dict:
     """上传 APK 认包入库（2026-11-27 拍板链路①-⑤：选应用→选市场→传包→比对→保存）。
