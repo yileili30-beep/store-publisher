@@ -1594,6 +1594,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._api_family_doctor()
             if path == "/api/family/release/status":
                 return self._api_family_release_status()
+            if path == "/api/family/release/history":
+                return self._api_family_release_history()
             if path == "/collector":
                 html_path = os.path.join(_COLLECTOR_DIR, "credential-collector.html")
                 if not os.path.isfile(html_path):
@@ -2786,6 +2788,18 @@ class Handler(BaseHTTPRequestHandler):
             return _json_response(self, query_task_status(reg, task_id, creds))
         except ValueError as e:
             return _json_response(self, {"error": str(e)}, 404)
+
+    def _api_family_release_history(self):
+        """发布记录（域6 历史可查）：任务+子项+事件流水，纯读零网络。?app=<key> 可选过滤。"""
+        from family.model import load_registry
+        from family.release import release_history
+        qs = parse_qs(urlparse(self.path).query)
+        app_key = (qs.get("app") or [""])[0].strip()
+        try:
+            reg = load_registry()
+        except FileNotFoundError as e:
+            return _json_response(self, {"error": str(e)}, 400)
+        return _json_response(self, {"history": release_history(reg, app_key)})
 
     def _api_family_artifacts_inspect(self):
         """认包识别（主流程前两步）：multipart 只带 file → 解析+匹配，纯读零落盘。"""

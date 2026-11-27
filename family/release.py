@@ -443,3 +443,30 @@ def list_tasks(reg: Registry) -> List[Dict[str, Any]]:
                        "status": i.status, "remote": i.remote_status} for i in items],
         })
     return out
+
+
+def release_history(reg: Registry, product_id: str = "") -> List[Dict[str, Any]]:
+    """发布记录（域6 发布可追溯）：任务+子项+事件流水（提审动作/审核状态变迁），按创建时间倒序。
+
+    纯读零落盘：只翻 registry 三本账（release_tasks/release_items/publish_events+review_events），
+    不实时查询商店——实时三证链走 query_task_status。
+    """
+    out: List[Dict[str, Any]] = []
+    for t in sorted(reg.release_tasks, key=lambda x: x.created_at, reverse=True):
+        if product_id and t.product_id != product_id:
+            continue
+        items = [i for i in reg.release_items if i.task_id == t.task_id]
+        rows = []
+        for i in items:
+            pub = [{"action": e.action, "result": e.result, "time": e.occurred_at}
+                   for e in reg.publish_events if e.release_item_id == i.release_item_id]
+            rev = [{"status": e.status, "reason": e.reason, "raw": e.raw_state,
+                    "time": e.occurred_at}
+                   for e in reg.review_events if e.release_item_id == i.release_item_id]
+            rows.append({"store": i.store_app_id.rsplit("-", 1)[-1],
+                         "status": i.status, "remote": i.remote_status,
+                         "publish_events": pub, "review_events": rev})
+        out.append({"task_id": t.task_id, "name": t.task_name, "app": t.product_id,
+                    "status": derive_task_status(items),  # D-1 派生，与列表页一致
+                    "created_at": t.created_at, "items": rows})
+    return out

@@ -331,3 +331,33 @@ def test_status_reject_reason_recorded(env, tmp_path):
     assert out["normalized"] == "rejected"
     ev = env["reg"].review_events[-1]
     assert ev.reason_source == "api" and ev.raw_state == "rejected"
+
+
+def test_release_history_includes_events_and_filters(env, tmp_path):
+    """发布记录（域6）：任务+子项+事件流水，倒序、可按应用过滤、纯读零落盘。"""
+    task, item, app = _create(env, tmp_path)
+    R.submit_task(env["reg"], task.task_id, {}, app, notes="x")
+    before = len(env["reg"].publish_events) + len(env["reg"].review_events)
+
+    hist = R.release_history(env["reg"])
+    assert len(hist) == 1
+    row = hist[0]
+    assert row["task_id"] == task.task_id and row["app"] == "app1"
+    assert row["status"] == "succeeded"          # D-1 派生，与列表页一致（提审成功=succeeded）
+    assert row["created_at"] and row["items"][0]["store"] == "honor"
+    actions = [e["action"] for e in row["items"][0]["publish_events"]]
+    assert "submit" in actions and "precheck" in actions
+
+    assert R.release_history(env["reg"], "other-app") == []   # 应用过滤
+    after = len(env["reg"].publish_events) + len(env["reg"].review_events)
+    assert after == before                                     # 纯读零落盘
+
+
+def test_release_history_sorted_desc(env, tmp_path):
+    task1, _, app = _create(env, tmp_path)
+    env["reg"].release_tasks[0].created_at = "2026-11-20T10:00:00"
+    t2 = ReleaseTask(task_id="rt-app1-honor-20261127", product_id="app1",
+                     task_name="第二次", status="ready", created_at="2026-11-27T09:00:00")
+    env["reg"].release_tasks.append(t2)
+    hist = R.release_history(env["reg"])
+    assert [h["task_id"] for h in hist] == ["rt-app1-honor-20261127", task1.task_id]
