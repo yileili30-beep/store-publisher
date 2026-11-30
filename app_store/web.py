@@ -2828,7 +2828,16 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             return _json_response(self, {"error": f"凭证未配置: {e}"}, 400)
         try:
-            return _json_response(self, query_task_status(reg, task_id, creds))
+            # repo 从任务所属应用取：状态回查检测到「已上架」时回写台账（P3）
+            from family.apps import get_app
+            task = next((t for t in reg.release_tasks if t.task_id == task_id), None)
+            repo = ""
+            if task:
+                try:
+                    repo = get_app(task.product_id).get("repo", "")
+                except KeyError:
+                    repo = ""
+            return _json_response(self, query_task_status(reg, task_id, creds, repo=repo))
         except ValueError as e:
             return _json_response(self, {"error": str(e)}, 404)
 

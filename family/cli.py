@@ -322,9 +322,10 @@ def cmd_release(args) -> int:
         return 1
 
     if args.action == "create":
-        from .artifacts import ARTIFACTS_PATH
+        from .artifacts import ARTIFACTS_PATH, harmony_package_of
+        # 安卓包名 + 鸿蒙包名（HAP/.app 的 package_identifier 是 <pkg>.huawei）
         arts_all = [a for a in load_artifacts(ARTIFACTS_PATH)
-                    if a.package_identifier == app["package"]]
+                    if a.package_identifier in {app["package"], harmony_package_of(app)}]
         try:
             store_arts = pick_store_artifacts(arts_all, list(args.store), args.artifact_id)
         except ReleaseError as e:
@@ -354,7 +355,7 @@ def cmd_release(args) -> int:
             print(f"  任务状态：{out['task_status']}")
         return 0 if out["ok"] else 2
     if args.action == "status":
-        out = query_task_status(reg, args.task, creds)
+        out = query_task_status(reg, args.task, creds, repo=app.get("repo", ""))
         if args.json:
             print(_json.dumps(out, ensure_ascii=False, indent=2))
             return 0

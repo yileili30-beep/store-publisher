@@ -155,19 +155,26 @@ def reconcile_artifact(art: Artifact, repo: str, allow_no_ledger: bool = False) 
 
 
 def writeback_store_status(repo: str, art: Artifact, status: str) -> str:
-    """发布结果回写台账 store_status（幂等：已是目标值则跳过）。返回 updated/noop/no_ledger/no_row。"""
+    """发布结果回写台账 store_status（幂等：已是目标值则跳过）。返回 updated/noop/no_ledger/no_row。
+
+    platform 按产物类型分轨（2026-11-30 P3：android/harmony/ios 各记各的账）；
+    asc_build（TestFlight 远端态）file_path 为空，用 remote_build_id 定位台账行。
+    """
     p = _ledger_path(repo)
     if not p.is_file():
         return "no_ledger"
+    expect_platform = ("harmony" if art.artifact_type == "hap"
+                       else "ios" if art.artifact_type == "asc_build" else "android")
     lines = p.read_text(encoding="utf-8").splitlines()
     rows = []
     for line in lines:
         line_s = line.strip()
         rows.append(json.loads(line_s) if line_s else None)
-    fname = Path(art.file_path).name
+    fname = (Path(art.file_path).name if art.file_path
+             else f"testflight:{art.remote_build_id}")
     best_idx, best_time = -1, ""
     for i, r in enumerate(rows):
-        if not r or r.get("platform") != "android":
+        if not r or r.get("platform") != expect_platform:
             continue
         if not (r.get("channel") == art.channel and r.get("version") == art.version
                 and str(r.get("code")) == str(art.build_number)):
@@ -416,8 +423,12 @@ def submit_task(reg: Registry, task_id: str, creds: Dict, app: Dict,
             "ok": all(r.get("ok") for r in results) and bool(results)}
 
 
-def query_task_status(reg: Registry, task_id: str, creds: Dict) -> Dict[str, Any]:
-    """状态回查（逐子任务）：ReviewEvent 落盘（去重键=item+raw_state+日期）+ 三证链判定。"""
+def query_task_status(reg: Registry, task_id: str, creds: Dict, repo: str = "") -> Dict[str, Any]:
+    """状态回查（逐子任务）：ReviewEvent 落盘（去重键=item+raw_state+日期）+ 三证链判定。
+
+    repo 非空时，检测到「线上已含本次构建」回写台账 store_status=已上架（2026-11-30 P3）；
+    上架判定分平台：安卓/鸿蒙比 versionCode（数字），iOS 比 version_name（Apple 无数字 code）。
+    """
     task, items = _find_task(reg, task_id)
     today = datetime.now().strftime("%Y-%m-%d")
     rows: List[Dict[str, Any]] = []
@@ -441,9 +452,19 @@ def query_task_status(reg: Registry, task_id: str, creds: Dict) -> Dict[str, Any
 
         ref = next((e.result for e in reg.publish_events
                     if e.release_item_id == item.release_item_id and e.action == "submit"), "")
-        code_live = int(art.build_number) in (st.live_version_codes or [])
+        # 上架判定：iOS 比版本名（asc_build），其余比 versionCode
+        if art.artifact_type == "asc_build":
+            code_live = art.version in (st.live_version_names or [])
+            live_disp = f"线上: {st.live_version_names or '-'}"
+        else:
+            code_live = int(art.build_number) in (st.live_version_codes or [])
+            live_disp = f"线上: {st.live_version_codes or '-'}"
         if code_live and item.status != "published":
             item.status = "published"
+            if repo:
+                wb = writeback_store_status(repo, art, "已上架")
+                _event(reg, item.release_item_id, "ledger_writeback",
+                       f"store_status=已上架 ({wb})")
         item.remote_status = raw
         rows.append({
             "store": store, "item_status": item.status, "raw_state": raw,
@@ -452,8 +473,8 @@ def query_task_status(reg: Registry, task_id: str, creds: Dict) -> Dict[str, Any
             "evidence": {
                 "1_submit_ref": ref or "(无提审记录)",
                 "2_review_state": st.audit_note or raw,
-                "3_code_live": f"{'✅ 线上已含' if code_live else '未上架'} code {art.build_number}"
-                               f"（线上: {st.live_version_codes or '-'}）",
+                "3_code_live": f"{'✅ 线上已含' if code_live else '未上架'} "
+                               f"{art.build_number}（{live_disp}）",
             },
         })
     task.status = derive_task_status(items)
@@ -469,7 +490,7 @@ def list_tasks(reg: Registry) -> List[Dict[str, Any]]:
             "task_id": t.task_id, "name": t.task_name,
             "status": derive_task_status(items),  # 展示层也走派生函数（D-1）
             "created_at": t.created_at,
-            "items": [{"id": i.release_item_id, "store": i.store_app_id,
+            "items": [{"id": i.release_item_id, "store": _store_of(i, t),
                        "status": i.status, "remote": i.remote_status} for i in items],
         })
     return out
