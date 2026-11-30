@@ -57,6 +57,39 @@ def apk_manifest_channel(path: str) -> str:
     return ""
 
 
+def hap_manifest_info(path: str) -> Dict:
+    """解析 HAP（鸿蒙安装包，实为 zip）元信息：bundleName / versionCode / versionName。
+
+    优先读 pack.info（summary.app 节，打包器生成的权威摘要），
+    兜底 module.json（编译后的模块清单，字段同义）。
+    非法 HAP（非 zip / 缺两处清单）抛 ValueError——与 parse_apk 的硬阻断口径一致。
+    """
+    import json as _json
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            if "pack.info" in names:
+                info = _json.loads(z.read("pack.info").decode("utf-8"))
+                app = ((info.get("summary") or {}).get("app")) or {}
+                ver = app.get("version") or {}
+                if app.get("bundleName"):
+                    return {"package": app["bundleName"],
+                            "version_name": str(ver.get("name") or ""),
+                            "version_code": int(ver.get("code") or 0)}
+            if "module.json" in names:
+                mod = _json.loads(z.read("module.json").decode("utf-8"))
+                app = mod.get("app") or {}
+                if app.get("bundleName"):
+                    return {"package": app["bundleName"],
+                            "version_name": str(app.get("versionName") or ""),
+                            "version_code": int(app.get("versionCode") or 0)}
+    except zipfile.BadZipFile:
+        raise ValueError(f"非法 HAP（不是 zip 包）: {path}")
+    except (KeyError, ValueError, _json.JSONDecodeError) as e:
+        raise ValueError(f"HAP 清单解析失败: {path}（{e}）")
+    raise ValueError(f"非法 HAP（缺 pack.info/module.json 或 bundleName）: {path}")
+
+
 def scan_dir(dist_dir: str) -> List[Dict]:
     """扫描目录下全部 .apk，返回元信息列表（按文件名排序）。"""
     d = Path(dist_dir).expanduser()

@@ -30,6 +30,7 @@ BACKUP_SUFFIX = ".bak"
 # 各店凭证引用（.env KEY 前缀——只存引用名，零内容）
 CREDENTIAL_REFS = {
     "huawei": "HUAWEI_* (.env)",
+    "huawei-harmony": "HUAWEI_* (.env，与安卓同一对)",
     "honor": "HONOR_* (.env)",
     "xiaomi": "XIAOMI_* (.env) + p8/cer 路径",
     "oppo": "OPPO_* (.env)",
@@ -71,6 +72,21 @@ def build_registry_from_sources(catalog_path: Path = CATALOG_PATH) -> Registry:
                 store_id=store, external_app_id=ext,
                 status="active" if ext or store in (StoreId.VIVO, StoreId.XIAOMI) else "pending",
             ))
+        # 鸿蒙（注册表有 huawei-harmony.app_id 才建：AGC 独立应用条目，包名≠安卓包名）
+        harmony = app.get("stores", {}).get("huawei-harmony") or {}
+        if harmony.get("app_id"):
+            h_pkg = harmony.get("package") or f"{pkg}.huawei"
+            pa_h = f"{product_id}-harmony"
+            reg.platform_apps.append(PlatformApp(
+                platform_app_id=pa_h, product_id=product_id, platform="harmony",
+                package_identifier=h_pkg,
+                version_policy="鸿蒙独立版本轨（HAP versionCode 随 build_ohos.sh）",
+            ))
+            reg.store_apps.append(StoreApp(
+                store_app_id=f"{product_id}-huawei-harmony", platform_app_id=pa_h,
+                store_id="huawei-harmony", external_app_id=harmony["app_id"],
+                status="active",
+            ))
         # iOS（注册表有 apple.app_id 才建平台应用）
         apple_id = (app.get("stores", {}).get("apple") or {}).get("app_id", "")
         if apple_id:
@@ -87,6 +103,8 @@ def build_registry_from_sources(catalog_path: Path = CATALOG_PATH) -> Registry:
         # 凭证账户（引用级）
         for store, ref in CREDENTIAL_REFS.items():
             if store == StoreId.APPLE and not apple_id:
+                continue
+            if store == "huawei-harmony" and not harmony.get("app_id"):
                 continue
             reg.credential_accounts.append(CredentialAccount(
                 credential_account_id=f"{product_id}-{store}-cred",

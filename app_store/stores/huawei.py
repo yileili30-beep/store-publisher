@@ -464,6 +464,130 @@ class HuaweiAdapter(StoreAdapter):
             raw={"app_id": app_id, "submitted": body},
         )
 
+    def _publish_harmony_hap(self, release: Release, dry_run: bool = False) -> SubmitResult:
+        """鸿蒙 HAP 发布：上传 HAP → 等 AGC 解析进软件包管理 → 提交发布（送审）。
+
+        与安卓共用 v2 upload-url 直传（suffix=hap，按鸿蒙 appId 受理）；
+        上传后 AGC 自动解析入库，轮询 version/brief-info/list 找到同 versionCode
+        的包后复用 _publish_harmony 的「核对当前版本 + app-submit」链路送审。
+        """
+        scb = (release.metadata or {}).get("_step_cb")
+        pc = (release.metadata or {}).get("_progress_cb")
+        pkg = release.package_name  # 鸿蒙包名（<安卓包名>.huawei）
+        cred = self._cred_for(pkg)
+        app_id = str(cred.get("app_id") or "")
+        if not app_id:
+            raise StoreError(f"华为凭证 apps[{pkg}] 缺少 app_id（HarmonyOS 发布必填）")
+        hap = release.apk_path
+        if dry_run:
+            if not cred.get("client_id") or not cred.get("client_secret"):
+                raise StoreError("华为·鸿蒙 dry-run：缺少 client_id/client_secret")
+            if not hap or not os.path.isfile(hap):
+                raise StoreError(f"华为·鸿蒙 dry-run：HAP 不存在: {hap or '(未提供)'}")
+            return SubmitResult(self.platform, True, "华为·鸿蒙: dry-run 通过",
+                                state=AuditState.DRAFT)
+        if not hap or not os.path.isfile(hap):
+            raise StoreError(f"华为·鸿蒙 HAP 不存在: {hap}")
+
+        file_dest_url = self._agc_upload(app_id, pkg, hap, "hap", scb=scb, pc=pc)
+
+        # 等 AGC 解析入库（软件包管理出现同 versionCode 的包；最长约 2 分钟）
+        if scb: scb("等待 AGC 解析 HAP…")
+        target = None
+        for _ in range(24):
+            time.sleep(5)
+            try:
+                for row in self.list_harmony_versions(pkg):
+                    if int(row.get("version_code") or 0) == int(release.version_code):
+                        target = row
+                        break
+            except (StoreError, TypeError, ValueError):
+                pass
+            if target:
+                break
+        if not target:
+            raise StoreError(
+                "HAP 已上传，但 2 分钟内未在 AGC 软件包管理出现对应版本——"
+                "请到 AGC 后台确认解析结果后再提交（勿重复上传）")
+
+        # 提交发布（复用既有「核对当前版本 + app-submit」链路）
+        md = dict(release.metadata or {})
+        md["harmony_version"] = target
+        submit_release = Release(
+            package_name=pkg, version_name=release.version_name,
+            version_code=release.version_code, release_notes=release.release_notes,
+            metadata=md)
+        res = self._publish_harmony(submit_release, cred, pkg, dry_run=False)
+        res.remote_reference = res.remote_reference or str(file_dest_url)
+        return res
+
+    def _agc_upload(self, app_id: str, pkg: str, file_path: str, suffix: str,
+                    scb=None, pc=None) -> str:
+        """AGC 文件直传：upload-url 取地址 → multipart 上传（断线重试 3 次）→ fileDestUrl。
+
+        安卓 APK（suffix=apk）与鸿蒙 HAP（suffix=hap）共用；appId 决定落入哪个
+        AGC 应用条目（鸿蒙传 HarmonyOS 应用 ID）。
+        重试口径：仅连接中断/超时重试（每次重取地址+authCode、重开文件从 0 重传）；
+        拿到任何 HTTP 响应（成功或业务报错）都不重试，与荣耀/应用宝/OPPO 一致。
+        """
+        import requests
+        file_size = os.path.getsize(file_path)
+        file_name = os.path.basename(file_path)
+        r_up = None
+        last_err = None
+        for attempt in range(1, 4):
+            up = self._get(
+                "/api/publish/v2/upload-url",
+                {"appId": app_id, "releaseType": 1, "suffix": suffix},
+                pkg,
+            )
+            upload_url = up.get("uploadUrl") or ""
+            auth_code = up.get("authCode") or ""
+            if not upload_url:
+                raise StoreError(f"华为未返回上传地址: {up}")
+            if scb: scb(f"上传 {file_name} 到华为…")
+            try:
+                if pc:
+                    f = open(file_path, "rb")
+                    try:
+                        fields = [
+                            ("authCode", auth_code),
+                            ("fileCount", "1"),
+                            ("name", file_name),
+                            ("parseType", "0"),
+                        ]
+                        # 有进度回调时用 Monitor 流式
+                        body = make_multipart_monitor(fields + [("file", (file_name, f, "application/octet-stream"))], file_size, pc)
+                        r_up = requests.post(upload_url, data=body, headers={"Content-Type": body.content_type}, timeout=600)
+                    finally:
+                        f.close()
+                else:
+                    with open(file_path, "rb") as f:
+                        r_up = requests.post(upload_url, data={"authCode": auth_code, "fileCount": "1", "name": file_name, "parseType": "0"}, files={"file": (file_name, f)}, timeout=600)
+                break
+            except (requests.ConnectionError, requests.Timeout) as e:
+                last_err = e
+                if attempt < 3:
+                    if scb:
+                        scb(f"上传中断（{type(e).__name__}），{2 ** attempt} 秒后第 {attempt + 1} 次重试…")
+                    time.sleep(2 ** attempt)
+        if r_up is None:
+            raise StoreError(f"华为文件上传网络错误（已自动重试 3 次）: {last_err}")
+        try:
+            up_json = r_up.json()
+        except Exception:
+            raise StoreError(f"华为上传返回非JSON: {r_up.status_code} {r_up.text[:200]}")
+        file_rsp = (up_json.get("result") or {}).get("UploadFileRsp") or {}
+        if file_rsp.get("ifSuccess") != 1 and up_json.get("result", {}).get("resultCode") != "0":
+            raise StoreError(f"华为上传失败: {r_up.text[:300]}")
+        file_list = file_rsp.get("fileInfoList") or []
+        if not file_list:
+            raise StoreError(f"华为上传未返回文件信息: {r_up.text[:300]}")
+        file_dest_url = file_list[0].get("fileDestUlr") or file_list[0].get("fileDestUrl") or ""
+        if not file_dest_url:
+            raise StoreError(f"华为上传缺 fileDestUrl: {r_up.text[:300]}")
+        return file_dest_url
+
     @staticmethod
     def _to_utc(text: str) -> str:
         """本地时间字符串 -> 华为要求的 yyyy-MM-ddTHH:mm:ss+0800（解析失败原样返回）。"""
@@ -481,6 +605,9 @@ class HuaweiAdapter(StoreAdapter):
     def publish(self, release: Release, dry_run: bool = False) -> SubmitResult:
         """华为发布：Android APK 上传提审 / Harmony 提交 AGC 已有版本，两者可同时进行。"""
         md = release.metadata or {}
+        # HAP 产物直接走鸿蒙上传+送审链路（family 发布页 huawei-harmony 渠道入口）
+        if (release.apk_path or "").lower().endswith(".hap"):
+            return self._publish_harmony_hap(release, dry_run=dry_run)
         # 只有显式选了 AGC 构建版本才走 Harmony 提审
         # （Harmony 应用信息在 catalog 的 huawei_harmony_package，包名与 Android 不同）
         harmony_pkg = str(md.get("harmony_package") or "").strip() if md.get("harmony_version") else ""
@@ -546,70 +673,13 @@ class HuaweiAdapter(StoreAdapter):
             raise StoreError(f"华为未找到 {pkg} 的 appId")
 
         if scb: scb("获取华为上传地址…")
-        # 2) upload-url（GET 返回 uploadUrl+authCode）+ 3) multipart 直传（fields: authCode/fileCount/name/parseType + file）
-        import requests
-        file_size = os.path.getsize(apk)
+        # 2) upload-url + 3) multipart 直传（重试细节收进 _agc_upload，鸿蒙 HAP 复用同一链路）
         pc = (release.metadata or {}).get("_progress_cb")
-        apk_name = os.path.basename(apk)
-        # 上传自动重试：仅连接中断/超时重试（每次重取上传地址+authCode、重开文件从 0 重传）；
-        # 拿到任何 HTTP 响应（成功或业务报错）都不重试，与荣耀/应用宝/OPPO 的重连策略一致。
-        r_up = None
-        last_err = None
-        for attempt in range(1, 4):
-            up = self._get(
-                "/api/publish/v2/upload-url",
-                {"appId": app_id, "releaseType": 1, "suffix": "apk"},
-                pkg,
-            )
-            upload_url = up.get("uploadUrl") or ""
-            auth_code = up.get("authCode") or ""
-            if not upload_url:
-                raise StoreError(f"华为未返回上传地址: {up}")
-            if scb: scb("上传 APK 到华为…")
-            try:
-                if pc:
-                    f = open(apk, "rb")
-                    try:
-                        fields = [
-                            ("authCode", auth_code),
-                            ("fileCount", "1"),
-                            ("name", apk_name),
-                            ("parseType", "0"),
-                        ]
-                        # 有进度回调时用 Monitor 流式
-                        body = make_multipart_monitor(fields + [("file", (apk_name, f, "application/octet-stream"))], file_size, pc)
-                        r_up = requests.post(upload_url, data=body, headers={"Content-Type": body.content_type}, timeout=600)
-                    finally:
-                        f.close()
-                else:
-                    with open(apk, "rb") as f:
-                        r_up = requests.post(upload_url, data={"authCode": auth_code, "fileCount": "1", "name": apk_name, "parseType": "0"}, files={"file": (apk_name, f)}, timeout=600)
-                break
-            except (requests.ConnectionError, requests.Timeout) as e:
-                last_err = e
-                if attempt < 3:
-                    if scb:
-                        scb(f"上传中断（{type(e).__name__}），{2 ** attempt} 秒后第 {attempt + 1} 次重试…")
-                    time.sleep(2 ** attempt)
-        if r_up is None:
-            raise StoreError(f"华为文件上传网络错误（已自动重试 3 次）: {last_err}")
-        up_json = {}
-        try:
-            up_json = r_up.json()
-        except Exception:
-            raise StoreError(f"华为上传返回非JSON: {r_up.status_code} {r_up.text[:200]}")
-        file_rsp = (up_json.get("result") or {}).get("UploadFileRsp") or {}
-        if file_rsp.get("ifSuccess") != 1 and up_json.get("result", {}).get("resultCode") != "0":
-            raise StoreError(f"华为上传失败: {r_up.text[:300]}")
-        file_list = file_rsp.get("fileInfoList") or []
-        if not file_list:
-            raise StoreError(f"华为上传未返回文件信息: {r_up.text[:300]}")
-        file_dest_url = file_list[0].get("fileDestUlr") or file_list[0].get("fileDestUrl") or ""
-        if not file_dest_url:
-            raise StoreError(f"华为上传缺 fileDestUrl: {r_up.text[:300]}")
+        file_dest_url = self._agc_upload(app_id, pkg, apk, "apk", scb=scb, pc=pc)
 
         # 4) 绑定文件到版本（PUT app-file-info, fileType=5 APK）
         if scb: scb("绑定 APK 文件到版本…")
+        apk_name = os.path.basename(apk)
         self._put("/api/publish/v2/app-file-info", pkg, query={"appId": app_id, "releaseType": 1}, body={
             "fileType": 5,
             "files": [{"fileName": apk_name, "fileDestUrl": file_dest_url}],

@@ -103,12 +103,25 @@ def build_credentials(env: Dict[str, str]) -> Dict[str, dict]:
         sid = app["stores"]
         # 华为/荣耀/OPPO/vivo/小米五店均为账号级凭证：适配器按包名自动解析应用
         # （huawei.py:221-226 / honor._get_app_id 实锤），无条件生成。
-        # 华为条目里的 app_id 仅鸿蒙包查询用（huawei.py:235），安卓链路不需要。
+        # app_id=安卓 AGC 应用 ID；鸿蒙是独立 AGC 条目：适配器按「鸿蒙包名」查
+        # creds（huawei.py:234/423 _cred_for(harmony_package)["app_id"]），
+        # 故另写一条 keyed by 鸿蒙包名（<pkg>.huawei，HAP pack.info 实锤），
+        # app_id=HarmonyOS AGC 应用 ID。
         creds["huawei"]["apps"][pkg] = {
             "client_id": need("HUAWEI_CLIENT_ID"),
             "client_secret": need("HUAWEI_CLIENT_SECRET"),
             "app_id": (sid.get("huawei") or {}).get("app_id", ""),
+            "harmony_app_id": (sid.get("huawei-harmony") or {}).get("app_id", ""),
         }
+        harmony = sid.get("huawei-harmony") or {}
+        if harmony.get("app_id"):
+            h_pkg = harmony.get("package") or f"{pkg}.huawei"
+            creds["huawei"]["apps"][h_pkg] = {
+                "client_id": need("HUAWEI_CLIENT_ID"),
+                "client_secret": need("HUAWEI_CLIENT_SECRET"),
+                "app_id": harmony["app_id"],
+                "app_kind": "harmony",  # query_status 据此路由 v3 鸿蒙查询（huawei.py:215）
+            }
         creds["honor"]["apps"][pkg] = {
             "client_id": need("HONOR_CLIENT_ID"),
             "client_secret": need("HONOR_CLIENT_SECRET"),

@@ -381,8 +381,8 @@ def _parse_family_upload(handler: BaseHTTPRequestHandler) -> tuple:
             data = part.get_payload(decode=True) or b""
         elif name in ("app", "store"):
             fields[name] = (part.get_payload(decode=True) or b"").decode("utf-8", "replace").strip()
-    if not filename.lower().endswith(".apk"):
-        raise StoreError(f"仅支持 .apk 文件，收到 {filename or '空文件名'}")
+    if not filename.lower().endswith((".apk", ".hap")):
+        raise StoreError(f"仅支持 .apk/.hap 文件，收到 {filename or '空文件名'}")
     return fields, filename, data
 
 
@@ -487,6 +487,7 @@ def _family_cred_stores() -> list:
         return []
     required = {
         "huawei": ("HUAWEI_CLIENT_ID", "HUAWEI_CLIENT_SECRET"),
+        "huawei-harmony": ("HUAWEI_CLIENT_ID", "HUAWEI_CLIENT_SECRET"),  # 与安卓同一对（AGC 账号级）
         "honor": ("HONOR_CLIENT_ID", "HONOR_CLIENT_SECRET"),
         "xiaomi": ("XIAOMI_USERNAME", "XIAOMI_PRIVATE_KEY", "XIAOMI_PUBLIC_CER"),
         "oppo": ("OPPO_CLIENT_ID", "OPPO_CLIENT_SECRET"),
@@ -2742,9 +2743,12 @@ class Handler(BaseHTTPRequestHandler):
             store_app_ids = set()
         apps = []
         for key, a in FAMILY_APPS.items():
-            # 条目双源合并：registry store_apps ∪ 注册表 stores（appId 等应用级标识）
-            stores = ({s.rsplit("-", 1)[-1] for s in store_app_ids
-                       if s.startswith(f"{key}-")} | set((a.get("stores") or {}).keys()))
+            # 条目双源合并：registry store_apps ∪ 注册表 stores（appId 等应用级标识）。
+            # store_app_id 前缀是应用 key（huawei-harmony 这类带连字符的市场用
+            # rsplit 会截成 harmony——与 release._store_of 同坑，此处直接掐前缀）
+            prefix = f"{key}-"
+            stores = ({s[len(prefix):] for s in store_app_ids
+                       if s.startswith(prefix)} | set((a.get("stores") or {}).keys()))
             apps.append({"key": key, "name": a.get("name"), "package": a.get("package"),
                          "repo": a.get("repo", ""), "stores": sorted(stores)})
         return _json_response(self, {"apps": apps, "cred_stores": _family_cred_stores()})
@@ -2752,7 +2756,7 @@ class Handler(BaseHTTPRequestHandler):
     def _api_family_artifacts(self):
         """产物列表 + 台账对账状态（域3：产物可信）。?app=<family key>"""
         from family.apps import get_app
-        from family.artifacts import ARTIFACTS_PATH, load_artifacts
+        from family.artifacts import ARTIFACTS_PATH, harmony_package_of, load_artifacts
         from family.release import reconcile_artifact
         qs = parse_qs(urlparse(self.path).query)
         app_key = (qs.get("app") or [""])[0].strip()
@@ -2763,7 +2767,7 @@ class Handler(BaseHTTPRequestHandler):
         except KeyError as e:
             return _json_response(self, {"error": str(e)}, 404)
         arts = [a for a in load_artifacts(ARTIFACTS_PATH)
-                if a.package_identifier == app["package"]]
+                if a.package_identifier in {app["package"], harmony_package_of(app)}]
         rows = []
         for a in arts:
             try:
@@ -2848,21 +2852,24 @@ class Handler(BaseHTTPRequestHandler):
                                      "kept": len(load_artifacts(ARTIFACTS_PATH))})
 
     def _api_family_artifacts_inspect(self):
-        """认包识别（主流程前两步）：multipart 只带 file → 解析+匹配，纯读零落盘。"""
+        """认包识别（主流程前两步）：multipart 只带 file → 解析+匹配，纯读零落盘。
+        .apk 走安卓链路，.hap 走鸿蒙链路（2026-11-30 鸿蒙接入）。"""
         import tempfile
-        from family.artifacts import inspect_apk
+        from family.artifacts import inspect_apk, inspect_hap
         try:
             _fields, filename, data = _parse_family_upload(self)
         except StoreError as e:
             return _json_response(self, {"ok": False, "error": str(e)}, 400)
         if not data:
             return _json_response(self, {"ok": False, "error": "缺 file 字段"}, 400)
-        tmp = tempfile.NamedTemporaryFile(suffix=".apk", delete=False)
+        is_hap = filename.lower().endswith(".hap")
+        tmp = tempfile.NamedTemporaryFile(suffix=".hap" if is_hap else ".apk", delete=False)
         try:
             tmp.write(data)
             tmp.close()
-            out = inspect_apk(tmp.name, os.path.basename(filename or "upload.apk"))
-        except StoreError as e:
+            out = (inspect_hap if is_hap else inspect_apk)(
+                tmp.name, os.path.basename(filename or "upload.hap" if is_hap else "upload.apk"))
+        except (StoreError, ValueError) as e:
             return _json_response(self, {"ok": False, "error": str(e)}, 400)
         finally:
             try:
@@ -2893,12 +2900,20 @@ class Handler(BaseHTTPRequestHandler):
             creds = load_credentials(self.credentials_path)
         except Exception:  # noqa: BLE001 无凭证仍可上传（版本守卫降级为未验证）
             creds = None
-        tmp = tempfile.NamedTemporaryFile(suffix=".apk", delete=False)
+        is_hap = filename.lower().endswith(".hap")
+        tmp = tempfile.NamedTemporaryFile(suffix=".hap" if is_hap else ".apk", delete=False)
         try:
             tmp.write(data)
             tmp.close()
-            out = ingest_apk(app_key, app, store, tmp.name,
-                             os.path.basename(filename or "upload.apk"), creds=creds)
+            if is_hap:
+                # 鸿蒙渠道固定 huawei-harmony（AGC 独立应用条目），忽略传入的 store 字段
+                from family.artifacts import ingest_hap
+                out = ingest_hap(app_key, app, tmp.name,
+                                 os.path.basename(filename or "upload.hap"), creds=creds)
+            else:
+                from family.artifacts import ingest_apk
+                out = ingest_apk(app_key, app, store, tmp.name,
+                                 os.path.basename(filename or "upload.apk"), creds=creds)
         except (ValueError, StoreError) as e:
             return _json_response(self, {"ok": False, "error": str(e)}, 400)
         finally:
@@ -2936,8 +2951,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             app = get_app(app_key)
             reg = load_registry()
+            # 安卓包名 + 鸿蒙包名（HAP 的 package_identifier 是 <pkg>.huawei——
+            # 只按安卓包名过滤会把鸿蒙产物筛没，2026-11-30 鸿蒙接入修复）
+            from family.artifacts import harmony_package_of
+            pkgs = {app["package"], harmony_package_of(app)}
             arts_all = [a for a in load_artifacts(ARTIFACTS_PATH)
-                        if a.package_identifier == app["package"]]
+                        if a.package_identifier in pkgs]
             store_arts = pick_store_artifacts(arts_all, stores,
                                               (body.get("artifact_id") or "").strip())
             task, items, recons = create_task(

@@ -25,8 +25,18 @@ ARTIFACTS_PATH = REPO_ROOT / "config" / "artifacts.json"
 CHANNEL_TO_STORE = {
     "huawei": StoreId.HUAWEI, "honor": StoreId.HONOR, "xiaomi": StoreId.XIAOMI,
     "oppo": StoreId.OPPO, "vivo": StoreId.VIVO, "yyb": StoreId.QQ, "qq": StoreId.QQ,
+    "huawei-harmony": StoreId.HUAWEI_HARMONY,  # 鸿蒙 HAP（AGC 独立应用条目）
 }
 KNOWN_CHANNELS = list(CHANNEL_TO_STORE.keys())
+
+
+def harmony_package_of(app: Dict) -> str:
+    """应用的鸿蒙包名：注册表 stores.huawei-harmony.package 优先，缺省 <安卓包名>.huawei。
+
+    家族两款 App 的 HAP pack.info 实锤均为 .huawei 后缀（2026-11-30）。
+    """
+    h = (app.get("stores") or {}).get("huawei-harmony") or {}
+    return h.get("package") or (app.get("package", "") + ".huawei")
 
 
 def parse_channel(filename: str) -> Optional[str]:
@@ -160,6 +170,107 @@ def ingest_apk(app_key: str, app: Dict, store: str, tmp_path: str, orig_name: st
             "version": artifact.version, "build_number": artifact.build_number,
             "channel": channel, "store": store, "abi": artifact.abi,
             "sha256": sha, "label": meta.get("label") or "", "checks": checks}
+
+
+def inspect_hap(tmp_path: str, orig_name: str) -> Dict:
+    """HAP 认包识别（与 inspect_apk 同口径：纯解析零落盘零网络）。
+
+    鸿蒙包名 ≠ 安卓包名（<pkg>.huawei，pack.info 实锤），按鸿蒙包名认应用；
+    渠道固定 huawei-harmony（鸿蒙只上 AGC 一个店，无多渠道）。
+    """
+    from .apps import FAMILY_APPS
+    from .dist_scan import hap_manifest_info
+
+    meta = hap_manifest_info(tmp_path)
+    matched = None
+    for key, a in FAMILY_APPS.items():
+        if harmony_package_of(a) == meta["package"]:
+            matched = {"key": key, "name": a.get("name"),
+                       "stores": sorted((a.get("stores") or {}).keys())}
+            break
+    return {"package": meta["package"], "version_name": meta.get("version_name") or "",
+            "version_code": int(meta.get("version_code") or 0),
+            "label": "", "channel": "huawei-harmony",
+            "recommended_store": StoreId.HUAWEI_HARMONY, "matched_app": matched,
+            "abi": "", "artifact_type": "hap"}
+
+
+def ingest_hap(app_key: str, app: Dict, tmp_path: str, orig_name: str,
+               creds: Optional[Dict] = None) -> Dict:
+    """HAP 认包入库（与 ingest_apk 同链路①-⑤：包名硬阻断→版本守卫信息级→落盘登记入账）。
+
+    落盘目录 = repo/dist/ohos（build_ohos.sh 产物目录）；登记 artifact_type=hap、
+    channel=huawei-harmony；台账 platform=harmony。
+    """
+    import hashlib
+    import shutil
+    from .dist_scan import hap_manifest_info
+
+    meta = hap_manifest_info(tmp_path)  # 非法 HAP 在此抛 ValueError
+    checks: List[Dict] = []
+
+    # ④-a 预期鸿蒙包名比对（硬阻断）
+    expect_pkg = harmony_package_of(app)
+    if meta["package"] != expect_pkg:
+        raise ValueError(
+            f"鸿蒙包名不匹配：HAP 内={meta['package']} ≠ 应用「{app.get('name', app_key)}」"
+            f"预期={expect_pkg}——已拦截，未保存")
+    checks.append({"name": "包名匹配", "ok": True, "detail": meta["package"]})
+
+    # ④-b 版本守卫（信息级；确定性失败才拦截——code ≤ 鸿蒙线上最大则永远发不出去）
+    code = int(meta.get("version_code") or 0)
+    guard_row: Dict = {"name": "版本守卫", "ok": True, "detail": "未验证（凭证/网络不可用，提交时仍强制校验）"}
+    if creds:
+        try:
+            from .guard import guard as run_guard
+            g = run_guard(creds, meta["package"], code, stores=[StoreId.HUAWEI_HARMONY])
+            if g["ok"]:
+                guard_row = {"name": "版本守卫", "ok": True, "detail": g["message"]}
+            elif g.get("unverified"):
+                guard_row = {"name": "版本守卫", "ok": True,
+                             "detail": f"未验证（{','.join(g['unverified'])} 查询失败，提交时仍强制校验）"}
+            else:
+                raise ValueError(f"版本守卫拦截：{g['message']}——已拦截，未保存")
+        except ValueError:
+            raise
+        except Exception:  # noqa: BLE001 查询异常按未验证放行（提交时 fail-closed 兜底）
+            pass
+    checks.append(guard_row)
+
+    # ⑤ 保存：dist/ohos 标准命名落盘 + 登记 + 台账
+    dist_dir = Path(os.path.expanduser(app.get("repo", ""))) / (app.get("dist_ohos") or "dist/ohos")
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    dest = dist_dir / f"{app.get('name', app_key)}V{meta['version_name']}-huawei-harmony.hap"
+    shutil.copyfile(tmp_path, dest)
+    h = hashlib.sha256()
+    with open(dest, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    sha = h.hexdigest()
+    checks.append({"name": "SHA256", "ok": True, "detail": f"{sha[:16]}…"})
+
+    artifact = Artifact(
+        artifact_id=f"{app_key}-huawei-harmony-{code}", platform_app_id=f"{app_key}-harmony",
+        artifact_type="hap", version=meta["version_name"] or "", build_number=str(code),
+        package_identifier=meta["package"], file_path=str(dest),
+        channel="huawei-harmony", abi="",
+        created_at=datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
+    save_artifacts([artifact], ARTIFACTS_PATH)
+
+    ledger = Path(os.path.expanduser(app.get("repo", ""))) / "build-log.jsonl"
+    row = {"batch": f"upload-{datetime.now().strftime('%Y%m%d%H%M%S')}",
+           "app": app.get("name", app_key), "platform": "harmony", "channel": "huawei-harmony",
+           "type": "TEST" if code >= 9000 else "RELEASE",
+           "version": artifact.version, "code": code,
+           "time": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+           "artifact": str(dest), "sha256": sha, "store_status": "未上架"}
+    with open(ledger, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    return {"artifact_id": artifact.artifact_id, "file_path": str(dest),
+            "version": artifact.version, "build_number": artifact.build_number,
+            "channel": "huawei-harmony", "store": StoreId.HUAWEI_HARMONY, "abi": "",
+            "sha256": sha, "label": "", "checks": checks}
 
 
 def scan_to_artifacts(dist_dir: str, product_id: str,

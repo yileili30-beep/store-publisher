@@ -24,6 +24,8 @@ _PLATFORM_MODULES = {
 _REGISTRY: Dict[str, Type[StoreAdapter]] = {}
 # 平台适配器模块加载失败的非依赖原因（ImportError 属可选依赖缺失，静默跳过）
 _LOAD_ERRORS: Dict[str, str] = {}
+# family 层市场 ID → hub 平台适配器键（鸿蒙走华为适配器 + 华为凭证）
+_PLATFORM_ALIASES = {"huawei-harmony": "huawei"}
 
 
 def _load_all() -> None:
@@ -53,6 +55,9 @@ def _load_all() -> None:
 def get_adapter(platform: object, credentials: Dict[str, Any]) -> StoreAdapter:
     _load_all()
     key = platform.value if isinstance(platform, Platform) else str(platform).lower()
+    # 渠道别名：华为鸿蒙是独立市场条目（family 层 store_id），但复用华为适配器与
+    # 同一对 AGC 账号级凭证（creds["huawei"]，鸿蒙应用按 .huawei 包名另设条目）。
+    key = _PLATFORM_ALIASES.get(key, key)
     cls = _REGISTRY.get(key)
     if cls is None:
         reason = _LOAD_ERRORS.get(key)

@@ -30,22 +30,26 @@ class StoreId:
     VIVO = "vivo"
     QQ = "qq"          # 腾讯应用宝（models.py:24 决议沿用上游；弃用 yyb）
     APPLE = "apple"
+    HUAWEI_HARMONY = "huawei-harmony"  # 华为鸿蒙（AGC 独立应用条目，v3 接口；不进 ALL——六店循环不受影响）
     ALL = [HUAWEI, HONOR, XIAOMI, OPPO, VIVO, QQ, APPLE]
 
 
 STORE_PLATFORM = {
     "huawei": "android", "honor": "android", "xiaomi": "android",
     "oppo": "android", "vivo": "android", "qq": "android", "apple": "ios",
+    "huawei-harmony": "harmony",
 }
 # 凭证作用域（CRED 铁律：账号级凭证不得复制进每个 App）
 CREDENTIAL_SCOPE = {
     "huawei": "account", "honor": "account", "xiaomi": "account",
     "oppo": "account", "vivo": "account", "apple": "account",
     "qq": "app",   # 应用宝：user_id+access_secret 主账号级，但 app_id 按 App 映射
+    "huawei-harmony": "account",  # 与华为安卓同一对 client_id/secret（AGC 账号级）
 }
 STORE_DISPLAY = {
     "huawei": "华为", "honor": "荣耀", "xiaomi": "小米",
     "oppo": "OPPO", "vivo": "vivo", "qq": "腾讯应用宝", "apple": "Apple App Store",
+    "huawei-harmony": "华为·鸿蒙",
 }
 
 
@@ -196,7 +200,7 @@ class Registry:
         item_ids = {i.release_item_id for i in self.release_items}
         ca_ids = {c.credential_account_id for c in self.credential_accounts}
         for pa in self.platform_apps:
-            if pa.platform not in ("android", "ios"):
+            if pa.platform not in ("android", "ios", "harmony"):
                 raise ModelError(f"PlatformApp.platform 非法: {pa.platform}")
             if pa.product_id not in product_ids:
                 raise ModelError(f"PlatformApp {pa.platform_app_id} 引用不存在的 product: {pa.product_id}")

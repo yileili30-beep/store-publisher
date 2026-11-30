@@ -106,8 +106,9 @@ def _ledger_rows(repo: str) -> List[Dict]:
 
 def _match_ledger_row(rows: List[Dict], art: Artifact) -> Optional[Dict]:
     """按 渠道+版本+code 匹配台账行；多行（重打包）优先产物文件名一致，其次最新时间。"""
+    expect_platform = "harmony" if art.artifact_type == "hap" else "android"
     cands = [r for r in rows
-             if r.get("platform") == "android"
+             if r.get("platform") == expect_platform
              and r.get("channel") == art.channel
              and r.get("version") == art.version
              and str(r.get("code")) == str(art.build_number)]
@@ -228,6 +229,14 @@ def pick_store_artifacts(arts_all: List[Artifact], stores: List[str],
     return out
 
 
+
+def _store_of(item: ReleaseItem, task: ReleaseTask) -> str:
+    """从 store_app_id 还原市场 ID：前缀是 product_id（带连字符的市场如
+    huawei-harmony 用 rsplit("-",1) 会截成 harmony——2026-11-30 鸿蒙接入修复）。"""
+    prefix = task.product_id + "-"
+    return item.store_app_id[len(prefix):] if item.store_app_id.startswith(prefix) \
+        else item.store_app_id
+
 def app_key_for_task(reg: Registry, task_id: str) -> str:
     """从任务推导所属 App（task.product_id 即 family app_key）。
 
@@ -315,7 +324,6 @@ def submit_task(reg: Registry, task_id: str, creds: Dict, app: Dict,
         raise ReleaseError(
             f"重复提交拦截：全部子任务已提交（{', '.join(i.status for i in items)}），无待提审项")
     repo = app.get("repo", "")
-    task_stores = sorted({i.store_app_id.rsplit("-", 1)[-1] for i in items})
 
     # 提交前复核：每产物 sha256 对账（防 create 后包被替换）
     for item in pending:
@@ -323,24 +331,31 @@ def submit_task(reg: Registry, task_id: str, creds: Dict, app: Dict,
         recon = reconcile_artifact(art, repo, allow_no_ledger=allow_no_ledger)
         if not recon["ok"]:
             raise ReleaseError(
-                f"提交前复核未过（{item.store_app_id.rsplit('-', 1)[-1]}）：{recon['reason']}")
+                f"提交前复核未过（{_store_of(item, task)}）：{recon['reason']}")
 
-    # 版本守卫强制前置（fail-closed）：只查任务选择的市场；同 code 只查一次
-    pkg = _artifact_from_reg(reg, pending[0].artifact_id).package_identifier
-    codes = sorted({int(_artifact_from_reg(reg, i.artifact_id).build_number) for i in pending})
-    guards: Dict[int, Dict] = {}
-    for code in codes:
+    # 版本守卫强制前置（fail-closed）：按「包名×code」分组各查一次；
+    # 每组只查该包涉及的市场（鸿蒙包名 ≠ 安卓包名，混查必失败——2026-11-30 鸿蒙接入修复）
+    def _pkg_of(item) -> str:
+        return _artifact_from_reg(reg, item.artifact_id).package_identifier
+
+    combos = sorted({(_pkg_of(i), int(_artifact_from_reg(reg, i.artifact_id).build_number))
+                     for i in pending})
+    guards: Dict[tuple, Dict] = {}
+    for pkg, code in combos:
+        stores_for_pkg = sorted({_store_of(i, task) for i in pending
+                                 if _pkg_of(i) == pkg})
         g = run_guard(creds, pkg, code,
-                      stores=task_stores, allow_unverified=allow_unverified)
+                      stores=stores_for_pkg, allow_unverified=allow_unverified)
         if not g["ok"]:
-            raise ReleaseError(f"版本守卫拦截（code {code}，范围 {'/'.join(task_stores)}）：{g['message']}")
-        guards[code] = g
+            raise ReleaseError(
+                f"版本守卫拦截（{pkg} code {code}，范围 {'/'.join(stores_for_pkg)}）：{g['message']}")
+        guards[(pkg, code)] = g
 
     results: List[Dict[str, Any]] = []
     for item in pending:
-        store = item.store_app_id.rsplit("-", 1)[-1]
+        store = _store_of(item, task)
         art = _artifact_from_reg(reg, item.artifact_id)
-        g = guards[int(art.build_number)]
+        g = guards[(art.package_identifier, int(art.build_number))]
         row: Dict[str, Any] = {"store": store, "artifact_id": art.artifact_id,
                                "guard": g["message"], "skipped": False}
         try:
@@ -382,7 +397,7 @@ def submit_task(reg: Registry, task_id: str, creds: Dict, app: Dict,
         save_registry(reg)
     return {"task_id": task_id, "dry_run": dry_run, "task_status": task.status,
             "results": results,
-            "skipped_submitted": [i.store_app_id.rsplit("-", 1)[-1] for i in skipped],
+            "skipped_submitted": [_store_of(i, task) for i in skipped],
             "ok": all(r.get("ok") for r in results) and bool(results)}
 
 
@@ -392,7 +407,7 @@ def query_task_status(reg: Registry, task_id: str, creds: Dict) -> Dict[str, Any
     today = datetime.now().strftime("%Y-%m-%d")
     rows: List[Dict[str, Any]] = []
     for item in items:
-        store = item.store_app_id.rsplit("-", 1)[-1]
+        store = _store_of(item, task)
         art = _artifact_from_reg(reg, item.artifact_id)
         adapter = get_adapter(store, creds)
         st = adapter.query_status(art.package_identifier)
@@ -463,7 +478,7 @@ def release_history(reg: Registry, product_id: str = "") -> List[Dict[str, Any]]
             rev = [{"status": e.status, "reason": e.reason, "raw": e.raw_state,
                     "time": e.occurred_at}
                    for e in reg.review_events if e.release_item_id == i.release_item_id]
-            rows.append({"store": i.store_app_id.rsplit("-", 1)[-1],
+            rows.append({"store": _store_of(i, t),
                          "status": i.status, "remote": i.remote_status,
                          "publish_events": pub, "review_events": rev})
         out.append({"task_id": t.task_id, "name": t.task_name, "app": t.product_id,
