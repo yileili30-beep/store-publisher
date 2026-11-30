@@ -168,7 +168,7 @@ iOS 采用外部构建与上传模式：
 
 | 条目 | 现状 | 证据 |
 |---|---|---|
-| CRED-001/002 | **已实现**：六店 credentials.json + Apple 段（issuer/key/p8）已实测连通 | env_bridge.py:48-64；JWT 实弹 1234567890 |
+| CRED-001/002 | **已实现**：六店 credentials.json + Apple 段（issuer/key/p8）已实测连通 | env_bridge.py:48-64；JWT 实测连通（真实 App ID 仅在 gitignored 覆盖层） |
 | CRED-004 | **已实现**（collector 十三字段 pattern 实时校验） | html:695 validateField |
 | CRED-005 | **已实现**：family doctor 七店 7/7 | family/cli.py cmd_doctor |
 | CRED-006 | **大部分已实现**（.env 仓外 600/credentials.json gitignore/页面会话存储/脱敏） | ROUND2_AUDIT R1-R6 |
