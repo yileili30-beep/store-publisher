@@ -106,7 +106,8 @@ def _ledger_rows(repo: str) -> List[Dict]:
 
 def _match_ledger_row(rows: List[Dict], art: Artifact) -> Optional[Dict]:
     """按 渠道+版本+code 匹配台账行；多行（重打包）优先产物文件名一致，其次最新时间。"""
-    expect_platform = "harmony" if art.artifact_type == "hap" else "android"
+    expect_platform = ("harmony" if art.artifact_type == "hap"
+                       else "ios" if art.artifact_type == "asc_build" else "android")
     cands = [r for r in rows
              if r.get("platform") == expect_platform
              and r.get("channel") == art.channel
@@ -125,7 +126,14 @@ def reconcile_artifact(art: Artifact, repo: str, allow_no_ledger: bool = False) 
 
     硬阻断（不可豁免）：文件不存在 / 台账 sha256 与文件不一致（包被换过）。
     可豁免（--no-ledger，事件留痕）：台账文件缺失 / 台账无匹配行。
+    asc_build（TestFlight 远端产物）无本地文件：验 remote_build_id 非空即过（2026-11-30 P2）。
     """
+    if art.artifact_type == "asc_build":
+        if not art.remote_build_id:
+            return {"ok": False, "hard": True, "sha256": "",
+                    "reason": "asc_build 缺 remote_build_id（远端构建引用丢失）"}
+        return {"ok": True, "hard": False, "sha256": "",
+                "reason": "远端 TestFlight 构建（免本地对账）"}
     if not art.file_path or not os.path.isfile(art.file_path):
         return {"ok": False, "hard": True, "sha256": "",
                 "reason": f"产物文件不存在: {art.file_path}"}
@@ -363,10 +371,17 @@ def submit_task(reg: Registry, task_id: str, creds: Dict, app: Dict,
             problems = adapter.check()
             if problems:
                 raise ReleaseError(f"凭证校验未过：{'；'.join(problems)}")
+            # asc_build（TestFlight 远端产物）：把所选构建引用传给苹果适配器
+            # （建版本→关联构建→送审全在 apple.publish 内，薄壳只带引用——2026-11-30 P2）
+            meta: Dict[str, Any] = {}
+            if art.artifact_type == "asc_build":
+                meta["apple_build"] = {"build_id": art.remote_build_id,
+                                       "build_number": art.build_number,
+                                       "version_name": art.version}
             release = Release(
                 package_name=art.package_identifier, version_name=art.version,
                 version_code=int(art.build_number), apk_path=art.file_path,
-                release_notes=notes or task.task_name)
+                release_notes=notes or task.task_name, metadata=meta)
             res = adapter.publish(release, dry_run=dry_run)
             row.update(ok=bool(res.ok), message=res.message,
                        remote_reference=res.remote_reference, state=res.state.value)

@@ -26,6 +26,7 @@ CHANNEL_TO_STORE = {
     "huawei": StoreId.HUAWEI, "honor": StoreId.HONOR, "xiaomi": StoreId.XIAOMI,
     "oppo": StoreId.OPPO, "vivo": StoreId.VIVO, "yyb": StoreId.QQ, "qq": StoreId.QQ,
     "huawei-harmony": StoreId.HUAWEI_HARMONY,  # 鸿蒙 HAP（AGC 独立应用条目）
+    "apple": StoreId.APPLE,                    # iOS TestFlight 远端构建（asc_build）
 }
 KNOWN_CHANNELS = list(CHANNEL_TO_STORE.keys())
 
@@ -271,6 +272,66 @@ def ingest_hap(app_key: str, app: Dict, tmp_path: str, orig_name: str,
             "version": artifact.version, "build_number": artifact.build_number,
             "channel": "huawei-harmony", "store": StoreId.HUAWEI_HARMONY, "abi": "",
             "sha256": sha, "label": "", "checks": checks}
+
+
+def ingest_asc_build(app_key: str, app: Dict, build: Dict,
+                     creds: Optional[Dict] = None) -> Dict:
+    """TestFlight 构建关联入库（iOS 无本地产物，远端态登记；2026-11-30 P2）。
+
+    build = apple.list_builds 的一行：{build_id, version_name, build_number,
+    processing_state, uploaded_date}。校验：版本号/构建号非空、应用已登记苹果
+    appId、processing_state=VALID（还在处理的构建不可送审）；
+    登记 artifact_type=asc_build、remote_build_id=ASC Build ID、file_path 空；
+    台账 platform=ios 入账（source=testflight 可辨）。
+    """
+    from datetime import datetime as _dt
+
+    build_id = str(build.get("build_id") or "").strip()
+    version = str(build.get("version_name") or "").strip()
+    build_number = str(build.get("build_number") or "").strip()
+    checks: List[Dict] = []
+    if not build_id:
+        raise ValueError("缺 build_id（ASC 构建 ID）——已拦截，未保存")
+    if not version:
+        raise ValueError("构建缺商店版本号（preReleaseVersion.version）——已拦截，未保存")
+    if not build_number or not build_number.isdigit():
+        raise ValueError(f"构建号非法（须纯数字）: {build_number!r}——已拦截，未保存")
+    apple_id = ((app.get("stores") or {}).get("apple") or {}).get("app_id", "")
+    if not apple_id:
+        raise ValueError(f"应用「{app.get('name', app_key)}」未登记 App Store appId——"
+                         "先到「应用信息」面板补 APPLE_APP_ID，已拦截，未保存")
+    checks.append({"name": "苹果 appId 已登记", "ok": True, "detail": apple_id})
+    state = str(build.get("processing_state") or "").upper()
+    if state and state != "VALID":
+        raise ValueError(f"构建尚在处理中（processingState={state}），等 Apple 处理完再送审"
+                         "——已拦截，未保存")
+    checks.append({"name": "构建状态 VALID", "ok": True,
+                   "detail": state or "未提供（列表未返回，提交时 Apple 侧再验）"})
+
+    artifact = Artifact(
+        artifact_id=f"{app_key}-apple-{build_number}", platform_app_id=f"{app_key}-ios",
+        artifact_type="asc_build", version=version, build_number=build_number,
+        package_identifier=app.get("package", ""), file_path="",
+        remote_build_id=build_id, channel="apple", abi="",
+        created_at=_dt.now().strftime("%Y-%m-%dT%H:%M:%S"))
+    save_artifacts([artifact], ARTIFACTS_PATH)
+
+    ledger = Path(os.path.expanduser(app.get("repo", ""))) / "build-log.jsonl"
+    row = {"batch": f"upload-{_dt.now().strftime('%Y%m%d%H%M%S')}",
+           "app": app.get("name", app_key), "platform": "ios", "channel": "apple",
+           "type": "RELEASE", "version": version, "code": int(build_number),
+           "time": _dt.now().strftime("%Y-%m-%dT%H:%M:%S"),
+           "artifact": f"testflight:{build_id}", "sha256": "",
+           "store_status": "未上架", "source": "testflight",
+           "uploaded_date": str(build.get("uploaded_date") or "")}
+    with open(ledger, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    checks.append({"name": "台账入账", "ok": True, "detail": "platform=ios / source=testflight"})
+
+    return {"artifact_id": artifact.artifact_id, "file_path": "",
+            "version": artifact.version, "build_number": artifact.build_number,
+            "channel": "apple", "store": "apple", "abi": "",
+            "sha256": "", "label": "", "remote_build_id": build_id, "checks": checks}
 
 
 def scan_to_artifacts(dist_dir: str, product_id: str,

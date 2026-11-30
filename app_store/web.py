@@ -1413,6 +1413,7 @@ _AUDIT_PATHS = {
     "/api/family/release/create", "/api/family/release/submit", "/api/family/apps/register",
     "/api/family/artifacts/upload",
     "/api/family/artifacts/prune",
+    "/api/family/artifacts/ingest-asc",
 }
 _AUDIT_ACTION_NAMES = {
     "/api/login": "登录", "/api/logout": "退出登录", "/api/publish": "发布应用",
@@ -1423,6 +1424,7 @@ _AUDIT_ACTION_NAMES = {
     "/api/family/release/create": "创建发布任务", "/api/family/release/submit": "受控提审",
     "/api/family/apps/register": "登记应用到注册表", "/api/family/artifacts/upload": "认包上传产物",
     "/api/family/artifacts/prune": "清理失效产物登记",
+    "/api/family/artifacts/ingest-asc": "关联 TestFlight 构建入库",
 }
 
 
@@ -1623,6 +1625,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._api_family_release_status()
             if path == "/api/family/release/history":
                 return self._api_family_release_history()
+            if path == "/api/family/ios/builds":
+                return self._api_family_ios_builds()
             if path == "/collector":
                 html_path = os.path.join(_COLLECTOR_DIR, "credential-collector.html")
                 if not os.path.isfile(html_path):
@@ -1787,6 +1791,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._api_family_apps_register(body)
             if path == "/api/family/artifacts/prune":
                 return self._api_family_artifacts_prune(body)
+            if path == "/api/family/artifacts/ingest-asc":
+                return self._api_family_artifacts_ingest_asc(body)
             if path == "/api/users":
                 return self._api_users_create(body)
             if path == "/api/users/update":
@@ -2921,6 +2927,52 @@ class Handler(BaseHTTPRequestHandler):
                 os.unlink(tmp.name)
             except OSError:
                 pass
+        return _json_response(self, {"ok": True, **out})
+
+    def _api_family_ios_builds(self):
+        """TestFlight 构建列表（iOS 发布第一步：远端选构建，无本地产物）。
+
+        薄壳：取应用 → 苹果适配器 list_builds（ASC API 实查）→ 原样返回。"""
+        from family.apps import get_app
+        qs = parse_qs(urlparse(self.path).query)
+        app_key = (qs.get("app") or [""])[0].strip()
+        if not app_key:
+            return _json_response(self, {"error": "缺 app 参数"}, 400)
+        try:
+            app = get_app(app_key)
+        except KeyError as e:
+            return _json_response(self, {"error": str(e)}, 404)
+        try:
+            creds = load_credentials(self.credentials_path)
+        except Exception as e:  # noqa: BLE001
+            return _json_response(self, {"error": f"凭证未配置: {e}"}, 400)
+        try:
+            adapter = get_adapter("apple", creds)
+            rows = adapter.list_builds(app["package"])
+        except Exception as e:  # noqa: BLE001 ASC 查询失败如实回报（凭证/网络/应用未登记）
+            return _json_response(self, {"error": f"{type(e).__name__}: {e}"}, 400)
+        return _json_response(self, {"ok": True, "builds": rows})
+
+    def _api_family_artifacts_ingest_asc(self, body: Dict[str, Any]):
+        """关联 TestFlight 构建入库（asc_build 远端产物登记+台账入账）。薄壳调引擎。"""
+        from family.apps import get_app
+        from family.artifacts import ingest_asc_build
+        app_key = (body.get("app") or "").strip()
+        build = body.get("build") or {}
+        if not app_key or not isinstance(build, dict):
+            return _json_response(self, {"error": "缺 app 或 build 字段"}, 400)
+        try:
+            app = get_app(app_key)
+        except KeyError as e:
+            return _json_response(self, {"error": str(e)}, 404)
+        try:
+            creds = load_credentials(self.credentials_path)
+        except Exception:  # noqa: BLE001 无凭证仍可登记（本地校验不依赖凭证）
+            creds = None
+        try:
+            out = ingest_asc_build(app_key, app, build, creds=creds)
+        except ValueError as e:
+            return _json_response(self, {"ok": False, "error": str(e)}, 400)
         return _json_response(self, {"ok": True, **out})
 
     def _api_family_apps_register(self, body: Dict[str, Any]):
