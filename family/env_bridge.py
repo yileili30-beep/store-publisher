@@ -36,6 +36,7 @@ def load_env(path: Path = ENV_PATH) -> Dict[str, str]:
 # 应用级公开 ID（collector「应用信息」面板采集）：env KEY → (store, stores 字段)
 APP_LEVEL_ENV = {
     "HUAWEI_APP_ID": ("huawei", "app_id"),
+    "HARMONY_APP_ID": ("huawei-harmony", "app_id"),  # HarmonyOS 应用 ID（AGC 独立条目）
     "HONOR_APP_ID": ("honor", "app_id"),
     "QQ_APP_ID": ("qq", "app_id"),
     "VIVO_OBJECT_ID": ("vivo", "object_id"),
