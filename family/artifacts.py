@@ -174,8 +174,9 @@ def ingest_apk(app_key: str, app: Dict, store: str, tmp_path: str, orig_name: st
 
 
 def inspect_hap(tmp_path: str, orig_name: str) -> Dict:
-    """HAP 认包识别（与 inspect_apk 同口径：纯解析零落盘零网络）。
+    """鸿蒙包认包识别（与 inspect_apk 同口径：纯解析零落盘零网络）。
 
+    接受 .app（正式上架包）与 .hap（测试包），都读 zip 内 pack.info；
     鸿蒙包名 ≠ 安卓包名（<pkg>.huawei，pack.info 实锤），按鸿蒙包名认应用；
     渠道固定 huawei-harmony（鸿蒙只上 AGC 一个店，无多渠道）。
     """
@@ -198,10 +199,11 @@ def inspect_hap(tmp_path: str, orig_name: str) -> Dict:
 
 def ingest_hap(app_key: str, app: Dict, tmp_path: str, orig_name: str,
                creds: Optional[Dict] = None) -> Dict:
-    """HAP 认包入库（与 ingest_apk 同链路①-⑤：包名硬阻断→版本守卫信息级→落盘登记入账）。
+    """鸿蒙包认包入库（与 ingest_apk 同链路①-⑤：包名硬阻断→版本守卫信息级→落盘登记入账）。
 
-    落盘目录 = repo/dist/ohos（build_ohos.sh 产物目录）；登记 artifact_type=hap、
-    channel=huawei-harmony；台账 platform=harmony。
+    接受 .app（正式上架包）与 .hap（测试包），都读 zip 内 pack.info 解析；
+    落盘保留原扩展名到 repo/dist/ohos；登记 artifact_type=hap、channel=huawei-harmony；
+    台账 platform=harmony。送审时由华为适配器按扩展名拦截 .hap（只 .app 可送审）。
     """
     import hashlib
     import shutil
@@ -238,10 +240,11 @@ def ingest_hap(app_key: str, app: Dict, tmp_path: str, orig_name: str,
             pass
     checks.append(guard_row)
 
-    # ⑤ 保存：dist/ohos 标准命名落盘 + 登记 + 台账
+    # ⑤ 保存：dist/ohos 标准命名落盘 + 登记 + 台账（.app 正式包 / .hap 测试包保留原扩展名）
     dist_dir = Path(os.path.expanduser(app.get("repo", ""))) / (app.get("dist_ohos") or "dist/ohos")
     dist_dir.mkdir(parents=True, exist_ok=True)
-    dest = dist_dir / f"{app.get('name', app_key)}V{meta['version_name']}-huawei-harmony.hap"
+    suffix = ".app" if orig_name.lower().endswith(".app") else ".hap"
+    dest = dist_dir / f"{app.get('name', app_key)}V{meta['version_name']}-huawei-harmony{suffix}"
     shutil.copyfile(tmp_path, dest)
     h = hashlib.sha256()
     with open(dest, "rb") as f:

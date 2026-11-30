@@ -160,15 +160,29 @@ def _harmony_creds():
         "client_id": "x", "client_secret": "y", "app_id": "999", "app_kind": "harmony"}}}}
 
 
-def test_publish_routes_hap_to_harmony_dry_run(tmp_path):
+def test_publish_routes_app_to_harmony_dry_run(tmp_path):
+    """正式 .app 走鸿蒙 dry-run 通过（2026-11-30：正式上架只收 .app）。"""
     from app_store.registry import get_adapter
     from app_store.models import Release
-    hap = _make_hap(tmp_path)
+    app = _make_hap(tmp_path, name="demo.app")
     ad = get_adapter("huawei-harmony", _harmony_creds())
     res = ad.publish(Release(package_name="com.example.demo.huawei",
-                             version_name="1.0.0", version_code=1, apk_path=hap),
+                             version_name="1.0.0", version_code=1, apk_path=app),
                      dry_run=True)
     assert res.ok and "鸿蒙" in res.message
+
+
+def test_publish_rejects_hap_for_harmony_dry_run(tmp_path):
+    """.hap 是测试包，送审被拦（提示改用 .app）。"""
+    from app_store.registry import get_adapter
+    from app_store.models import Release
+    from app_store.base import StoreError
+    hap = _make_hap(tmp_path)
+    ad = get_adapter("huawei-harmony", _harmony_creds())
+    with pytest.raises(StoreError, match="正式上架须 .app"):
+        ad.publish(Release(package_name="com.example.demo.huawei",
+                           version_name="1.0.0", version_code=1, apk_path=hap),
+                   dry_run=True)
 
 
 def test_publish_android_dry_run_unchanged(tmp_path):

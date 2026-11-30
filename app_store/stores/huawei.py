@@ -464,12 +464,13 @@ class HuaweiAdapter(StoreAdapter):
             raw={"app_id": app_id, "submitted": body},
         )
 
-    def _publish_harmony_hap(self, release: Release, dry_run: bool = False) -> SubmitResult:
-        """鸿蒙 HAP 发布：上传 HAP → 等 AGC 解析进软件包管理 → 提交发布（送审）。
+    def _publish_harmony_app(self, release: Release, dry_run: bool = False) -> SubmitResult:
+        """鸿蒙 .app 正式上架（HarmonyOS 5+）：for-obs 取 OBS 地址 → PUT 上传 →
+        v3 app-package-info 绑定软件包 → 等解析入库 → app-submit 送审。
 
-        与安卓共用 v2 upload-url 直传（suffix=hap，按鸿蒙 appId 受理）；
-        上传后 AGC 自动解析入库，轮询 version/brief-info/list 找到同 versionCode
-        的包后复用 _publish_harmony 的「核对当前版本 + app-submit」链路送审。
+        正式上架只收 .app（App Pack：pac.json+pack.info+*.hap 的 zip）；
+        .hap 是测试包，送审会被拦（2026-11-30 用户拍板）。注意：安卓 v2 upload-url
+        接口对鸿蒙 appId 不认（204144645），鸿蒙必须走 for-obs 这条独立链路。
         """
         scb = (release.metadata or {}).get("_step_cb")
         pc = (release.metadata or {}).get("_progress_cb")
@@ -478,21 +479,36 @@ class HuaweiAdapter(StoreAdapter):
         app_id = str(cred.get("app_id") or "")
         if not app_id:
             raise StoreError(f"华为凭证 apps[{pkg}] 缺少 app_id（HarmonyOS 发布必填）")
-        hap = release.apk_path
+        app_path = release.apk_path
         if dry_run:
             if not cred.get("client_id") or not cred.get("client_secret"):
                 raise StoreError("华为·鸿蒙 dry-run：缺少 client_id/client_secret")
-            if not hap or not os.path.isfile(hap):
-                raise StoreError(f"华为·鸿蒙 dry-run：HAP 不存在: {hap or '(未提供)'}")
-            return SubmitResult(self.platform, True, "华为·鸿蒙: dry-run 通过",
+            if not app_path or not os.path.isfile(app_path):
+                raise StoreError(f"华为·鸿蒙 dry-run：.app 不存在: {app_path or '(未提供)'}")
+            if not app_path.lower().endswith(".app"):
+                raise StoreError(
+                    f"华为·鸿蒙正式上架须 .app 包，收到 {os.path.basename(app_path)}"
+                    "（.hap 是测试包，不能送审）")
+            return SubmitResult(self.platform, True,
+                                "华为·鸿蒙: dry-run 通过（.app → OBS → app-package-info → 送审）",
                                 state=AuditState.DRAFT)
-        if not hap or not os.path.isfile(hap):
-            raise StoreError(f"华为·鸿蒙 HAP 不存在: {hap}")
+        if not app_path or not os.path.isfile(app_path):
+            raise StoreError(f"华为·鸿蒙 .app 不存在: {app_path}")
+        if not app_path.lower().endswith(".app"):
+            raise StoreError(
+                f"华为·鸿蒙正式上架须 .app 包，收到 {os.path.basename(app_path)}"
+                "（.hap 是测试包，不能送审）")
 
-        file_dest_url = self._agc_upload(app_id, pkg, hap, "hap", scb=scb, pc=pc)
+        # 1) for-obs 取 OBS 地址 + 2) PUT 直传 OBS
+        object_id, file_name = self._upload_harmony_app(app_id, pkg, app_path,
+                                                        scb=scb, pc=pc)
+        # 3) 绑定软件包（v3 app-package-info：HarmonyOS 5+ 用 fileName+objectId）
+        if scb: scb("绑定 .app 软件包到 AGC…")
+        self._put("/api/publish/v3/app-package-info", pkg, query={"appId": app_id},
+                  body={"fileName": file_name, "objectId": object_id})
 
-        # 等 AGC 解析入库（软件包管理出现同 versionCode 的包；最长约 2 分钟）
-        if scb: scb("等待 AGC 解析 HAP…")
+        # 4) 等 AGC 解析入库（软件包管理出现同 versionCode 的包；最长约 2 分钟）
+        if scb: scb("等待 AGC 解析 .app…")
         target = None
         for _ in range(24):
             time.sleep(5)
@@ -507,10 +523,10 @@ class HuaweiAdapter(StoreAdapter):
                 break
         if not target:
             raise StoreError(
-                "HAP 已上传，但 2 分钟内未在 AGC 软件包管理出现对应版本——"
+                ".app 已上传并绑定，但 2 分钟内未在 AGC 软件包管理出现对应版本——"
                 "请到 AGC 后台确认解析结果后再提交（勿重复上传）")
 
-        # 提交发布（复用既有「核对当前版本 + app-submit」链路）
+        # 5) 提交发布（复用既有「核对当前版本 + app-submit」链路）
         md = dict(release.metadata or {})
         md["harmony_version"] = target
         submit_release = Release(
@@ -518,8 +534,55 @@ class HuaweiAdapter(StoreAdapter):
             version_code=release.version_code, release_notes=release.release_notes,
             metadata=md)
         res = self._publish_harmony(submit_release, cred, pkg, dry_run=False)
-        res.remote_reference = res.remote_reference or str(file_dest_url)
+        res.remote_reference = res.remote_reference or str(object_id)
         return res
+
+    def _upload_harmony_app(self, app_id: str, pkg: str, app_path: str,
+                            scb=None, pc=None) -> tuple:
+        """鸿蒙 .app 上传：for-obs 取 OBS 直传地址 → PUT 上传 → 返回 (objectId, fileName)。
+
+        重试口径：仅连接中断/超时重试（每次重取 for-obs 地址、重开文件从 0 重传）；
+        拿到任何 HTTP 响应（成功或业务报错）都不重试。
+        """
+        import hashlib
+        import requests
+        file_size = os.path.getsize(app_path)
+        file_name = os.path.basename(app_path)
+        sha = hashlib.sha256()
+        with open(app_path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                sha.update(chunk)
+        sha256 = sha.hexdigest()
+
+        last_err = None
+        for attempt in range(1, 4):
+            # for-obs：fileName 须含 .app 后缀（接口按后缀识别包型）；sha256 供完整性校验
+            up = self._get(
+                "/api/publish/v2/upload-url/for-obs",
+                {"appId": app_id, "fileName": file_name, "contentLength": file_size,
+                 "sha256": sha256, "releaseType": 1},
+                pkg,
+            )
+            ui = up.get("urlInfo") or {}
+            obs_url = ui.get("url") or ""
+            object_id = ui.get("objectId") or ""
+            if not obs_url or not object_id:
+                raise StoreError(f"华为鸿蒙未返回上传地址: {up}")
+            headers = dict(ui.get("headers") or {})
+            if scb: scb(f"上传 {file_name}（{file_size // 1048576}M）到华为 OBS…")
+            try:
+                with open(app_path, "rb") as f:
+                    r = requests.put(obs_url, data=f, headers=headers, timeout=600)
+                if r.status_code in (200, 204):
+                    return object_id, file_name
+                raise StoreError(f"华为鸿蒙 OBS 上传失败: HTTP {r.status_code} {r.text[:200]}")
+            except (requests.ConnectionError, requests.Timeout) as e:
+                last_err = e
+                if attempt < 3:
+                    if scb:
+                        scb(f"上传中断（{type(e).__name__}），{2 ** attempt} 秒后第 {attempt + 1} 次重试…")
+                    time.sleep(2 ** attempt)
+        raise StoreError(f"华为鸿蒙 OBS 上传网络错误（已自动重试 3 次）: {last_err}")
 
     def _agc_upload(self, app_id: str, pkg: str, file_path: str, suffix: str,
                     scb=None, pc=None) -> str:
@@ -605,9 +668,11 @@ class HuaweiAdapter(StoreAdapter):
     def publish(self, release: Release, dry_run: bool = False) -> SubmitResult:
         """华为发布：Android APK 上传提审 / Harmony 提交 AGC 已有版本，两者可同时进行。"""
         md = release.metadata or {}
-        # HAP 产物直接走鸿蒙上传+送审链路（family 发布页 huawei-harmony 渠道入口）
-        if (release.apk_path or "").lower().endswith(".hap"):
-            return self._publish_harmony_hap(release, dry_run=dry_run)
+        # .app/.hap 产物走鸿蒙链路（family 发布页 huawei-harmony 渠道入口）；
+        # .app 是正式上架包，.hap 是测试包（送审时会被拦，提示改用 .app）
+        _low = (release.apk_path or "").lower()
+        if _low.endswith(".app") or _low.endswith(".hap"):
+            return self._publish_harmony_app(release, dry_run=dry_run)
         # 只有显式选了 AGC 构建版本才走 Harmony 提审
         # （Harmony 应用信息在 catalog 的 huawei_harmony_package，包名与 Android 不同）
         harmony_pkg = str(md.get("harmony_package") or "").strip() if md.get("harmony_version") else ""

@@ -381,8 +381,8 @@ def _parse_family_upload(handler: BaseHTTPRequestHandler) -> tuple:
             data = part.get_payload(decode=True) or b""
         elif name in ("app", "store"):
             fields[name] = (part.get_payload(decode=True) or b"").decode("utf-8", "replace").strip()
-    if not filename.lower().endswith((".apk", ".hap")):
-        raise StoreError(f"仅支持 .apk/.hap 文件，收到 {filename or '空文件名'}")
+    if not filename.lower().endswith((".apk", ".hap", ".app")):
+        raise StoreError(f"仅支持 .apk/.hap/.app 文件，收到 {filename or '空文件名'}")
     return fields, filename, data
 
 
@@ -2859,7 +2859,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_family_artifacts_inspect(self):
         """认包识别（主流程前两步）：multipart 只带 file → 解析+匹配，纯读零落盘。
-        .apk 走安卓链路，.hap 走鸿蒙链路（2026-11-30 鸿蒙接入）。"""
+        .apk 走安卓链路，.hap/.app 走鸿蒙链路（2026-11-30 鸿蒙接入）。"""
         import tempfile
         from family.artifacts import inspect_apk, inspect_hap
         try:
@@ -2868,13 +2868,13 @@ class Handler(BaseHTTPRequestHandler):
             return _json_response(self, {"ok": False, "error": str(e)}, 400)
         if not data:
             return _json_response(self, {"ok": False, "error": "缺 file 字段"}, 400)
-        is_hap = filename.lower().endswith(".hap")
-        tmp = tempfile.NamedTemporaryFile(suffix=".hap" if is_hap else ".apk", delete=False)
+        is_harmony = filename.lower().endswith((".hap", ".app"))
+        tmp = tempfile.NamedTemporaryFile(suffix=".hap" if is_harmony else ".apk", delete=False)
         try:
             tmp.write(data)
             tmp.close()
-            out = (inspect_hap if is_hap else inspect_apk)(
-                tmp.name, os.path.basename(filename or "upload.hap" if is_hap else "upload.apk"))
+            out = (inspect_hap if is_harmony else inspect_apk)(
+                tmp.name, os.path.basename(filename or ("upload.hap" if is_harmony else "upload.apk")))
         except (StoreError, ValueError) as e:
             return _json_response(self, {"ok": False, "error": str(e)}, 400)
         finally:
@@ -2906,12 +2906,12 @@ class Handler(BaseHTTPRequestHandler):
             creds = load_credentials(self.credentials_path)
         except Exception:  # noqa: BLE001 无凭证仍可上传（版本守卫降级为未验证）
             creds = None
-        is_hap = filename.lower().endswith(".hap")
-        tmp = tempfile.NamedTemporaryFile(suffix=".hap" if is_hap else ".apk", delete=False)
+        is_harmony = filename.lower().endswith((".hap", ".app"))
+        tmp = tempfile.NamedTemporaryFile(suffix=".hap" if is_harmony else ".apk", delete=False)
         try:
             tmp.write(data)
             tmp.close()
-            if is_hap:
+            if is_harmony:
                 # 鸿蒙渠道固定 huawei-harmony（AGC 独立应用条目），忽略传入的 store 字段
                 from family.artifacts import ingest_hap
                 out = ingest_hap(app_key, app, tmp.name,
