@@ -194,22 +194,50 @@ def load_artifacts(path: Path = ARTIFACTS_PATH) -> List[Artifact]:
             for it in data.get("artifacts", [])]
 
 
+def _dump_artifacts(items: List[Artifact], path: Path) -> Path:
+    """全量覆写（原子替换 + 600 权限）。"""
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"version": "1",
+                               "artifacts": [asdict(a) for a in items]},
+                              ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, out)
+    os.chmod(out, stat.S_IRUSR | stat.S_IWUSR)
+    return out
+
+
 def save_artifacts(items: List[Artifact], path: Path = ARTIFACTS_PATH) -> Path:
-    """按 (platform_app_id, channel) 去重覆盖（同渠道新版本覆盖旧记录）。"""
+    """按 (platform_app_id, channel, version) 去重覆盖（同渠道新版本覆盖旧记录）。"""
     merged: Dict[str, Artifact] = {}
     for old in load_artifacts(path):
         merged[f"{old.platform_app_id}|{old.channel}|{old.version}"] = old
     for it in items:
         merged[f"{it.platform_app_id}|{it.channel}|{it.version}"] = it
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"version": "1",
-                               "artifacts": [asdict(a) for a in merged.values()]},
-                              ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, out)
-    os.chmod(out, stat.S_IRUSR | stat.S_IWUSR)
-    return out
+    return _dump_artifacts(list(merged.values()), path)
+
+
+def remove_artifact(artifact_id: str, path: Path = ARTIFACTS_PATH) -> bool:
+    """移除单条产物登记（文件不动——只清账；文件清理由 dist 保留规则负责）。"""
+    items = load_artifacts(path)
+    rest = [a for a in items if a.artifact_id != artifact_id]
+    if len(rest) == len(items):
+        return False
+    _dump_artifacts(rest, path)
+    return True
+
+
+def prune_missing(path: Path = ARTIFACTS_PATH) -> List[str]:
+    """清掉指向已不存在文件的登记（dist 保留规则清了旧包后，账上残留会误导对账爆红）。
+
+    file_path 为空（远端产物）保留不动。返回被清掉的 artifact_id 列表。
+    """
+    items = load_artifacts(path)
+    keep = [a for a in items if not a.file_path or os.path.isfile(a.file_path)]
+    removed = [a.artifact_id for a in items if a not in keep]
+    if removed:
+        _dump_artifacts(keep, path)
+    return removed
 
 
 def mapping_suggestions(items: List[Artifact]) -> Dict[str, dict]:

@@ -492,6 +492,7 @@ def _family_cred_stores() -> list:
         "oppo": ("OPPO_CLIENT_ID", "OPPO_CLIENT_SECRET"),
         "vivo": ("VIVO_ACCESS_KEY", "VIVO_ACCESS_SECRET"),
         "qq": ("YYB_USER_ID", "YYB_ACCESS_SECRET"),
+        "apple": ("APPLE_KEY_ID", "APPLE_ISSUER_ID", "APPLE_P8_PATH"),
     }
     return sorted(s for s, keys in required.items()
                   if all((env.get(k) or "").strip() for k in keys))
@@ -1410,6 +1411,7 @@ _AUDIT_PATHS = {
     "/api/users", "/api/users/update", "/api/users/delete",
     "/api/family/release/create", "/api/family/release/submit", "/api/family/apps/register",
     "/api/family/artifacts/upload",
+    "/api/family/artifacts/prune",
 }
 _AUDIT_ACTION_NAMES = {
     "/api/login": "登录", "/api/logout": "退出登录", "/api/publish": "发布应用",
@@ -1419,6 +1421,7 @@ _AUDIT_ACTION_NAMES = {
     "/api/users": "新增用户", "/api/users/update": "修改用户", "/api/users/delete": "删除用户",
     "/api/family/release/create": "创建发布任务", "/api/family/release/submit": "受控提审",
     "/api/family/apps/register": "登记应用到注册表", "/api/family/artifacts/upload": "认包上传产物",
+    "/api/family/artifacts/prune": "清理失效产物登记",
 }
 
 
@@ -1781,6 +1784,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._api_family_release_submit(body)
             if path == "/api/family/apps/register":
                 return self._api_family_apps_register(body)
+            if path == "/api/family/artifacts/prune":
+                return self._api_family_artifacts_prune(body)
             if path == "/api/users":
                 return self._api_users_create(body)
             if path == "/api/users/update":
@@ -2828,6 +2833,19 @@ class Handler(BaseHTTPRequestHandler):
         except FileNotFoundError as e:
             return _json_response(self, {"error": str(e)}, 400)
         return _json_response(self, {"history": release_history(reg, app_key)})
+
+    def _api_family_artifacts_prune(self, body):
+        """清理失效产物登记。{artifact_id} 移除单条；缺省清全部指向缺失文件的条目。"""
+        from family.artifacts import (ARTIFACTS_PATH, load_artifacts,
+                                      prune_missing, remove_artifact)
+        art_id = (body or {}).get("artifact_id", "")
+        if art_id:
+            if not remove_artifact(art_id, ARTIFACTS_PATH):
+                return _json_response(self, {"ok": False, "error": f"无此产物登记: {art_id}"}, 404)
+            return _json_response(self, {"ok": True, "removed": [art_id]})
+        removed = prune_missing(ARTIFACTS_PATH)
+        return _json_response(self, {"ok": True, "removed": removed,
+                                     "kept": len(load_artifacts(ARTIFACTS_PATH))})
 
     def _api_family_artifacts_inspect(self):
         """认包识别（主流程前两步）：multipart 只带 file → 解析+匹配，纯读零落盘。"""

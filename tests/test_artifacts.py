@@ -4,6 +4,7 @@ import pytest
 from family.artifacts import (
     parse_channel, store_for_channel, scan_to_artifacts,
     load_artifacts, save_artifacts, mapping_suggestions,
+    remove_artifact, prune_missing,
 )
 from family.model import Artifact
 
@@ -73,3 +74,30 @@ def test_scan_to_artifacts_maps_channels(monkeypatch):
     assert {a.channel for a in items[:2]} == {"huawei", "yyb"}
     assert items[0].abi == "arm64-only" and items[1].abi == "dual-abi"
     assert items[2].channel == ""           # 无渠道标识 → 人工确认，不猜
+
+
+def test_prune_missing_clears_gone_keeps_live(tmp_path):
+    """保留规则清了旧包后：指向缺失文件的登记被清，存在的保留；远端（无路径）保留。"""
+    live = tmp_path / "live.apk"; live.write_bytes(b"x")
+    items = [
+        Artifact("a-honor-8", "p", "apk", "1.3.0", build_number="8",
+                 file_path=str(live), channel="honor"),
+        Artifact("a-honor-7", "p", "apk", "1.2.3", build_number="7",
+                 file_path=str(tmp_path / "gone.apk"), channel="honor"),
+        Artifact("a-remote-1", "p", "apk", "1.0.0", build_number="1",
+                 file_path="", channel=""),
+    ]
+    p = tmp_path / "artifacts.json"
+    save_artifacts(items, p)
+    removed = prune_missing(p)
+    assert removed == ["a-honor-7"]
+    assert [a.artifact_id for a in load_artifacts(p)] == ["a-honor-8", "a-remote-1"]
+
+
+def test_remove_artifact_single_and_miss(tmp_path):
+    p = tmp_path / "artifacts.json"
+    save_artifacts([Artifact("x-huawei-11", "p", "apk", "1.9.1", build_number="11",
+                             file_path="/d/x.apk", channel="huawei")], p)
+    assert remove_artifact("no-such", p) is False
+    assert remove_artifact("x-huawei-11", p) is True
+    assert load_artifacts(p) == []
