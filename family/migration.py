@@ -59,14 +59,17 @@ def build_registry_from_sources(catalog_path: Path = CATALOG_PATH) -> Registry:
             version_policy="全渠道线上最大+1（versionCode 七店统一）",
         ))
         # 各店 StoreApp（external_app_id 来自注册表；vivo REST 按包名查询，external 可空+备注）
-        for store in (StoreId.HUAWEI, StoreId.HONOR, StoreId.OPPO, StoreId.QQ, StoreId.VIVO):
+        for store in (StoreId.HUAWEI, StoreId.HONOR, StoreId.OPPO, StoreId.QQ, StoreId.VIVO,
+                      StoreId.XIAOMI):
             sid = app.get("stores", {}).get(store, {})
             ext = sid.get("app_id", "") or sid.get("object_id", "")
             note = "（MCP objectId，REST 按包名）" if store == StoreId.VIVO and ext else ""
+            # vivo/小米按包名解析（无需登记应用 ID）→ 恒 active；华为/荣耀/OPPO
+            # 账号级凭证同样按包名自动解析（env_bridge 实锤），条目仅作占位
             reg.store_apps.append(StoreApp(
                 store_app_id=f"{product_id}-{store}", platform_app_id=pa_id,
                 store_id=store, external_app_id=ext,
-                status="active" if ext or store == StoreId.VIVO else "pending",
+                status="active" if ext or store in (StoreId.VIVO, StoreId.XIAOMI) else "pending",
             ))
         # iOS（注册表有 apple.app_id 才建平台应用）
         apple_id = (app.get("stores", {}).get("apple") or {}).get("app_id", "")

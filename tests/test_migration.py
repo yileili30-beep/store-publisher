@@ -36,8 +36,9 @@ def test_build_registry_shapes(catalog_file):
     demo = [s for s in reg.store_apps if s.store_app_id.startswith("demo-app-")]
     assert demo and all(s.external_app_id for s in demo
                         if s.store_id in ("qq", "apple"))
+    assert any(s.store_id == "xiaomi" for s in demo)  # 小米不再漏建条目（11-30 修复）
     assert all(s.status == "pending" for s in demo
-               if not s.external_app_id and s.store_id != "vivo")  # vivo 按包名查询恒 active
+               if not s.external_app_id and s.store_id not in ("vivo", "xiaomi"))  # vivo/小米按包名解析恒 active
 
 
 def test_dry_run_does_not_write(catalog_file, tmp_path):

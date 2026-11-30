@@ -474,6 +474,29 @@ def _get_upload_sem() -> threading.Semaphore:
 _COLLECTOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
 
 
+def _family_cred_stores() -> list:
+    """市场级凭证齐全清单（读 ~/.store-publisher/.env 必需键；缺文件/缺键→该店不计）。
+
+    凭证是账号级、全应用共享（env_bridge 实锤：五店按包名解析应用）；
+    应用宝的 per-app app_id 不在此列——由应用条目（stores.qq）另行判断。
+    """
+    from family.env_bridge import ENV_PATH, load_env
+    try:
+        env = load_env(ENV_PATH)
+    except Exception:  # noqa: BLE001
+        return []
+    required = {
+        "huawei": ("HUAWEI_CLIENT_ID", "HUAWEI_CLIENT_SECRET"),
+        "honor": ("HONOR_CLIENT_ID", "HONOR_CLIENT_SECRET"),
+        "xiaomi": ("XIAOMI_USERNAME", "XIAOMI_PRIVATE_KEY", "XIAOMI_PUBLIC_CER"),
+        "oppo": ("OPPO_CLIENT_ID", "OPPO_CLIENT_SECRET"),
+        "vivo": ("VIVO_ACCESS_KEY", "VIVO_ACCESS_SECRET"),
+        "qq": ("YYB_USER_ID", "YYB_ACCESS_SECRET"),
+    }
+    return sorted(s for s, keys in required.items()
+                  if all((env.get(k) or "").strip() for k in keys))
+
+
 def _history_path():
     p = os.path.abspath(_HISTORY_FILE)
     os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -2700,7 +2723,11 @@ class Handler(BaseHTTPRequestHandler):
     # ---- family 受控发布（薄壳：业务逻辑全在 family/release.py，此处只收参→调函数→返回 JSON） ----
 
     def _api_family_apps(self):
-        """应用清单：family 注册表 + registry 市场配置状态（域1/域7）。"""
+        """应用清单：family 注册表 + registry 市场配置状态（域1/域7）。
+
+        cred_stores：市场级凭证齐全的店（账号级、全应用共享——华为/荣耀/OPPO/
+        vivo/小米按包名解析应用，只有应用宝另需每应用 app_id）。
+        """
         from family.apps import FAMILY_APPS
         from family.model import load_registry
         try:
@@ -2710,11 +2737,12 @@ class Handler(BaseHTTPRequestHandler):
             store_app_ids = set()
         apps = []
         for key, a in FAMILY_APPS.items():
-            stores = sorted({s.rsplit("-", 1)[-1] for s in store_app_ids
-                             if s.startswith(f"{key}-")})
+            # 条目双源合并：registry store_apps ∪ 注册表 stores（appId 等应用级标识）
+            stores = ({s.rsplit("-", 1)[-1] for s in store_app_ids
+                       if s.startswith(f"{key}-")} | set((a.get("stores") or {}).keys()))
             apps.append({"key": key, "name": a.get("name"), "package": a.get("package"),
-                         "repo": a.get("repo", ""), "stores": stores})
-        return _json_response(self, {"apps": apps})
+                         "repo": a.get("repo", ""), "stores": sorted(stores)})
+        return _json_response(self, {"apps": apps, "cred_stores": _family_cred_stores()})
 
     def _api_family_artifacts(self):
         """产物列表 + 台账对账状态（域3：产物可信）。?app=<family key>"""
