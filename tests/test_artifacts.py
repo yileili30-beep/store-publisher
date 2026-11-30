@@ -9,13 +9,13 @@ from family.model import Artifact
 
 
 @pytest.mark.parametrize("fname,expect", [
-    ("示例应用V1.9.1-huawei.apk", "huawei"),
-    ("示例应用V1.9.1-honor.apk", "honor"),
-    ("示例应用V1.9.1-xiaomi.apk", "xiaomi"),
-    ("示例应用V1.9.1-oppo.apk", "oppo"),
-    ("示例应用V1.9.1-vivo.apk", "vivo"),
-    ("示例应用V1.9.1-yyb.apk", "yyb"),
-    ("示例应用V1.9.1-qq.apk", "qq"),
+    ("demoV1.0.0-huawei.apk", "huawei"),
+    ("demoV1.0.0-honor.apk", "honor"),
+    ("demoV1.0.0-xiaomi.apk", "xiaomi"),
+    ("demoV1.0.0-oppo.apk", "oppo"),
+    ("demoV1.0.0-vivo.apk", "vivo"),
+    ("demoV1.0.0-yyb.apk", "yyb"),
+    ("demoV1.0.0-qq.apk", "qq"),
     ("app-release.apk", None),          # 无渠道标识 → 不猜
     ("random-tool.apk", None),
 ])
@@ -53,16 +53,23 @@ def test_same_channel_new_version_overwrites(tmp_path):
     assert len(loaded) == 2 and {a.version for a in loaded} == {"1.9.1", "1.9.2"}  # 按 version 键共存
 
 
-def test_scan_to_artifacts_real_dist():
-    """真实 dist 目录扫描（示例应用六包）——渠道全部匹配。"""
-    import os
-    d = "/Users/you/Documents/Projects/DemoRepo/dist/android"
-    if not os.path.isdir(d):
-        pytest.skip("本机无 dist 目录")
-    items = scan_to_artifacts(d, "demoapp", "demoapp-android")
-    assert len(items) == 6
-    assert all(a.channel for a in items)          # 全部渠道识别
-    assert {a.channel for a in items} == {"huawei", "honor", "oppo", "vivo", "xiaomi", "yyb"}
-    yyb = next(a for a in items if a.channel == "yyb")
-    assert yyb.abi == "dual-abi"                  # yyb 79MB 双 ABI
-    assert all(a.abi == "arm64-only" for a in items if a.channel != "yyb")
+def test_scan_to_artifacts_maps_channels(monkeypatch):
+    """扫描行 → Artifact 列表：渠道映射 + 无标识不猜（androguard 解析层独立，此处 mock）。"""
+    import family.dist_scan as ds
+    rows = [
+        {"file": "demoV1.0.0-huawei.apk", "path": "/d/demoV1.0.0-huawei.apk",
+         "package": "com.example.demo", "version_name": "1.0.0", "version_code": 11,
+         "abi_kind": "arm64-only"},
+        {"file": "demoV1.0.0-yyb.apk", "path": "/d/demoV1.0.0-yyb.apk",
+         "package": "com.example.demo", "version_name": "1.0.0", "version_code": 11,
+         "abi_kind": "dual-abi"},
+        {"file": "plain-release.apk", "path": "/d/plain-release.apk",
+         "package": "com.example.demo", "version_name": "1.0.0", "version_code": 10,
+         "abi_kind": "arm64-only"},
+    ]
+    monkeypatch.setattr(ds, "scan_dir", lambda d: rows)
+    items = scan_to_artifacts("/d", "demo-app", "demo-app-android")
+    assert len(items) == 3
+    assert {a.channel for a in items[:2]} == {"huawei", "yyb"}
+    assert items[0].abi == "arm64-only" and items[1].abi == "dual-abi"
+    assert items[2].channel == ""           # 无渠道标识 → 人工确认，不猜

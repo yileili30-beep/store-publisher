@@ -16,34 +16,18 @@ import os
 from pathlib import Path
 
 _SEED_APPS = {
-    "demoapp": {
+    # 中性示例条目（真实应用请写入 config/family-apps.json 覆盖层——gitignored，不入库）
+    "demo-app": {
         "name": "示例应用",
-        "package": "com.example.invoice",
-        "repo": os.path.expanduser("~/Documents/Projects/DemoRepo"),
+        "package": "com.example.demo",
+        "repo": "repos/demo-app",   # 产物/台账仓库根（相对=运行目录下；正式用绝对路径走覆盖层）
         "dist": "dist/android",
-        # 各店应用标识（公开信息，2026-11-24 连通验证实测）
+        # 各店应用标识（公开信息）；华为/荣耀适配器可按包名自动解析，可不登记
         "stores": {
-            "huawei": {"app_id": "123456789"},
-            "honor": {"app_id": "123456789"},
-            "oppo": {"app_id": "12345678"},
-            "qq": {"app_id": "1234567890"},
-            "vivo": {"object_id": "123456"},
-            # Apple ASC 数字 App ID（FB-008，2026-11-26 实测）
-            "apple": {"app_id": "1234567890"},
+            "qq": {"app_id": "1111000000"},
+            "apple": {"app_id": "6500000000"},
         },
     },
-    "demoapp": {
-        "name": "示例应用",
-        "package": "com.example.growth",
-        "repo": os.path.expanduser("~/Documents/Projects/demo-repo"),
-        "dist": "dist/android",
-        # 各店 appId：应用宝 2026-11-26 用户提供（应用首页实查）；华为/荣耀/vivo 适配器
-        # 按包名自动解析无需登记，收集到其他公开 ID 后照 demoapp 结构补录
-        "stores": {
-            "qq": {"app_id": "1234567891"},
-        },
-    },
-    # 示例应用/示例应用：接入时经 collector 验证自动写入覆盖层，或人工补种子
 }
 
 OVERLAY_PATH = Path(__file__).resolve().parent.parent / "config" / "family-apps.json"

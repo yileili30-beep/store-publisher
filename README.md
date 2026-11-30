@@ -1,26 +1,54 @@
-# App 发布中枢（App Publish Hub）
+# store-publisher · 多渠道应用发布管理工具
 
-> 🍴 **本仓 fork 自 [junbin-lai/app-publish-hub](https://github.com/junbin-lai/app-publish-hub)（MIT）**，感谢原作者。
-> 本仓在其基础上做家族化定制：dist/ 产物自动发现、versionCode 全渠道守卫、应用宝双 ABI 槽位守卫、MCP server 薄壳（AI 可调）等。原版权与 LICENSE 保留。
+> 自托管的多应用商店发布中枢：**APK 上传自动认包 → 多市场提审 → 审核跟踪 → 版本台账**，一个页面管全部。
+> 覆盖 **华为 / 荣耀 / 小米 / OPPO / vivo / 腾讯应用宝 / Google Play / Apple App Store** 八大市场。
 
-## 家族适配层（本仓新增，`family/` 包）
+**English** — A self-hosted multi-store release hub for mobile apps: upload an APK and it auto-identifies
+the app & channel, guards versionCode against live store versions, submits to
+Huawei/Honor/Xiaomi/OPPO/vivo/MyApp/Google/Apple, then tracks review status with a full audit trail.
+Web UI + CLI. Credentials never leave your machine (`~/.store-publisher/.env`, never committed).
+
+**关键词 / Topics**：应用发布 · 多渠道发布 · 应用商店 · 自动化提审 · Android 上架 · 发版工具 · 版本管理 ·
+app publishing · multi-store release · release automation · Huawei AppGallery · Honor · Xiaomi · OPPO · vivo ·
+Tencent MyApp · Google Play · App Store Connect · Python
+
+![发布单页：构建产物｜发布｜平台状态+日志](docs/ui-preview/pub-page.png)
+
+![发布记录：历史/状态/事件时间线](docs/ui-preview/records-page.png)
+
+## 本仓是什么
+
+🍴 fork 自 [junbin-lai/app-publish-hub](https://github.com/junbin-lai/app-publish-hub)（MIT，感谢原作者），
+在其**八店适配器底座**上叠加了一层产品化的**家族发布管理链路**（`family/` 包 + 多渠道应用市场 H5）：
+
+- **上传优先认包**：拖拽/多选 APK → 自动识别应用（包名对注册表）、渠道（manifest CHANNEL，文件名兜底）、
+  推荐市场 → 人工确认 → 硬校验入库（包名/渠道不符直接拦截，零落盘）；不认识的包名行内引导登记新应用
+- **版本守卫（fail-closed）**：versionCode 必须 > 全渠道线上最大值；查询失败的店按不通过处理，防静默放行
+- **受控发布任务**：建任务（产物 sha256 对账）→ dry-run 全链路验证 → 人工确认 → 多店提审，各店独立成败、
+  失败隔离可单店重试；已提审子项防重复提交
+- **三证链审核跟踪**：①提审单号 ②审核状态 ③线上 code 翻转，逐店回查留痕（ReviewEvent 去重落盘）
+- **版本台账回写**：提审/上架自动回写各仓 `build-log.jsonl`，发布记录页按应用查全历史
+- **多渠道应用市场 H5**（`/collector`）：应用市场凭证引导（开通指引→填写→自检→导出 .env）+
+  发布单页三栏（构建产物｜发布｜平台状态+日志）+ 发布记录，单页统一交互
+- **凭证纪律**：六店凭证统一存仓外 `~/.store-publisher/.env`（`family sync-credentials` 注入），
+  任何密钥严禁入仓；应用注册表只放公开标识（包名/各店 appId），真实应用数据走 gitignored 覆盖层
 
 ```bash
 pip install -e .
-family sync-credentials          # ~/.store-publisher/.env → config/credentials.json（600 权限）
-family status --app demoapp   # 聚合六店线上版本/审核中状态（只读）
+family sync-credentials          # ~/.store-publisher/.env → 凭证注入
+family status --app demo-app     # 聚合六店线上版本/审核中状态（只读）
 family scan --dist <dir>         # 扫描产物目录：版本号/ABI/大小（yyb 双 ABI 识别）
-family guard --apk <path>        # versionCode 全渠道守卫：本地 code 必须 > 六店线上最大（提审前必过）
+family guard --apk <path>        # versionCode 全渠道守卫（提审前必过）
+family release create/submit/status  # 受控发布任务（dry-run 支持）
+family doctor --app demo-app     # 六店凭证只读诊断
+python3 -m app_store.web         # 启动 Web（127.0.0.1:8090，/collector 为多渠道应用市场页）
 ```
 
-纪律：家族 App 注册表（`family/apps.py`）只放**公开标识**（包名/各店 appId）；
-六店凭证统一存仓外 `~/.store-publisher/.env`，由 `sync-credentials` 注入，任何密钥严禁入仓。
+测试：`python3 -m pytest tests/ -q`（83 个用例，纯本地零真实凭证零落网）。
 
+---
 
-[![GitHub stars](https://img.shields.io/github/stars/junbin-lai/app-publish-hub?style=social)](https://github.com/junbin-lai/app-publish-hub/stargazers)
-[![GitHub forks](https://img.shields.io/github/forks/junbin-lai/app-publish-hub?style=social)](https://github.com/junbin-lai/app-publish-hub/network)
-
-> ⭐ 如果这个项目对你有帮助，可以顺手点个**Star**，非常感谢！🫶
+以下为继承自上游底座的能力全景（App 发布中枢 Web + 各店适配器细节）：
 
 上传一次 APK/AAB，勾选平台即可同时发布到 **华为 / OPPO / vivo / 小米 / 荣耀 / 腾讯应用宝 / Google Play**；
 苹果 App Store 则直接从 TestFlight 已上传的构建里选一个提交审核（不需要本机 ipa），

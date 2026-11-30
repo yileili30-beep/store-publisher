@@ -14,7 +14,7 @@ from family.artifacts import ingest_apk
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """隔离环境：假解析（包名/渠道可指定）+ tmp dist/台账/产物库。"""
-    state = {"package": "com.example.growth", "version_name": "1.3.0",
+    state = {"package": "com.example.demo", "version_name": "1.3.0",
              "version_code": 8, "label": "示例应用", "channel": "honor"}
     monkeypatch.setattr("app_store.apk_meta.parse_apk",
                         lambda p: {k: state[k] for k in
@@ -25,19 +25,19 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(A, "ARTIFACTS_PATH", tmp_path / "artifacts.json")
     src = tmp_path / "upload-tmp.apk"
     src.write_bytes(b"fake-apk-bytes")
-    app = {"name": "示例应用", "package": "com.example.growth",
+    app = {"name": "demo", "package": "com.example.demo",
            "repo": str(tmp_path / "repo"), "dist": "dist/android"}
     (tmp_path / "repo").mkdir()
     return {"state": state, "src": str(src), "app": app, "tmp": tmp_path}
 
 
 def _ingest(env, store="honor", creds=None):
-    return ingest_apk("demoapp", env["app"], store, env["src"],
-                      "示例应用V1.3.0-honor.apk", creds=creds)
+    return ingest_apk("demo-app", env["app"], store, env["src"],
+                      "demoV1.3.0-honor.apk", creds=creds)
 
 
 def test_package_mismatch_hard_blocked_nothing_saved(env):
-    env["state"]["package"] = "com.example.invoice"  # 传错 App 的包
+    env["state"]["package"] = "com.other.app"  # 传错 App 的包
     with pytest.raises(ValueError, match="包名不匹配.*已拦截"):
         _ingest(env)
     assert not (env["tmp"] / "repo" / "dist").exists()          # 未落盘
@@ -53,17 +53,17 @@ def test_channel_mismatch_hard_blocked(env):
 def test_no_channel_hard_blocked(env):
     env["state"]["channel"] = ""
     with pytest.raises(ValueError, match="未解析到渠道标识"):
-        ingest_apk("demoapp", env["app"], "honor", env["src"], "无渠道后缀.apk")
+        ingest_apk("demo-app", env["app"], "honor", env["src"], "无渠道后缀.apk")
 
 
 def test_success_saves_dist_artifact_ledger(env):
     out = _ingest(env)
     assert all(c["ok"] for c in out["checks"])
     assert [c["name"] for c in out["checks"]] == ["包名匹配", "渠道匹配", "版本守卫", "SHA256"]
-    dest = env["tmp"] / "repo" / "dist" / "android" / "示例应用V1.3.0-honor.apk"
+    dest = env["tmp"] / "repo" / "dist" / "android" / "demoV1.3.0-honor.apk"
     assert dest.is_file() and out["file_path"] == str(dest)
     arts = A.load_artifacts(env["tmp"] / "artifacts.json")
-    assert len(arts) == 1 and arts[0].artifact_id == "demoapp-honor-8"
+    assert len(arts) == 1 and arts[0].artifact_id == "demo-app-honor-8"
     assert arts[0].channel == "honor" and arts[0].abi == "arm64-only"
     rows = [json.loads(l) for l in
             (env["tmp"] / "repo" / "build-log.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -94,10 +94,10 @@ def test_guard_query_failure_passes_with_badge(env, monkeypatch):
 def test_inspect_identifies_app_channel_store(env, monkeypatch):
     """主流程前两步：纯解析识别应用/渠道/推荐市场，零落盘零网络。"""
     from family.artifacts import inspect_apk
-    out = inspect_apk(env["src"], "示例应用V1.3.0-honor.apk")
-    assert out["package"] == "com.example.growth"
+    out = inspect_apk(env["src"], "demoV1.3.0-honor.apk")
+    assert out["package"] == "com.example.demo"
     assert out["channel"] == "honor" and out["recommended_store"] == "honor"
-    assert out["matched_app"]["key"] == "demoapp"
+    assert out["matched_app"]["key"] == "demo-app"
     assert not (env["tmp"] / "repo" / "dist").exists()  # 识别零落盘
 
 

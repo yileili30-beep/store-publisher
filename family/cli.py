@@ -380,7 +380,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_sync_credentials)
 
     s = sub.add_parser("status", help="聚合六店线上/审核中版本")
-    s.add_argument("--app", default="demoapp")
+    s.add_argument("--app", default="demo-app")
     s.add_argument("--stores", nargs="*", default=None)
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_status)
@@ -392,7 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("guard", help="versionCode 全渠道守卫（提审前必过；查询失败的店按不通过处理）")
     s.add_argument("--apk", required=True)
-    s.add_argument("--app", default="demoapp")
+    s.add_argument("--app", default="demo-app")
     s.add_argument("--stores", nargs="*", default=None)
     s.add_argument("--allow-unverified", action="store_true",
                    help="人工豁免：查询失败的店不参与比对（输出留痕，慎用）")
@@ -400,7 +400,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_guard)
 
     s = sub.add_parser("doctor", help="L3 凭证真实可用性诊断（六店只读验证，零发布风险）")
-    s.add_argument("--app", default="demoapp")
+    s.add_argument("--app", default="demo-app")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_doctor)
 
@@ -408,12 +408,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("action", choices=["scan", "list"], help="scan=扫描目录并持久化（dry-run 默认）；list=列产物与映射建议")
     ap.add_argument("--dist", default=None, help="产物目录（scan 必填）")
     ap.add_argument("--apply", action="store_true", help="scan 时实际写入 artifacts.json（默认预览）")
-    ap.add_argument("--app", default="demoapp")
+    ap.add_argument("--app", default="demo-app")
     ap.add_argument("--json", action="store_true")
     ap.set_defaults(func=cmd_artifacts)
 
     b = sub.add_parser("builds", help="iOS ASC 已上传构建列表（只读，需 Apple 凭证）")
-    b.add_argument("--app", default="demoapp")
+    b.add_argument("--app", default="demo-app")
     b.add_argument("--limit", type=int, default=10)
     b.add_argument("--json", action="store_true")
     b.set_defaults(func=cmd_builds)

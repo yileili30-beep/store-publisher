@@ -49,7 +49,7 @@ def _post(base, path, body):
 def test_family_apps_lists_registry(server):
     out = _get(server, "/api/family/apps")
     keys = [a["key"] for a in out["apps"]]
-    assert "demoapp" in keys and "demoapp" in keys
+    assert "demo-app" in keys  # 中性种子（真实应用走本地覆盖层，不入库）
 
 
 def test_family_artifacts_unknown_app_404(server):
@@ -76,14 +76,14 @@ def test_release_create_passes_params(server, monkeypatch):
     monkeypatch.setattr(R, "create_task", fake_create)
     monkeypatch.setattr("family.model.load_registry", lambda *a, **k: object())
     status, out = _post(server, "/api/family/release/create",
-                        {"app": "demoapp", "stores": ["honor"]})
+                        {"app": "demo-app", "stores": ["honor"]})
     assert status == 200 and out["ok"] is True and out["task_id"] == "rt-demo-1"
-    assert seen["app_key"] == "demoapp" and seen["stores"] == ["honor"]
-    assert seen["repo"].endswith("demo-repo")  # repo 来自注册表条目
+    assert seen["app_key"] == "demo-app" and seen["stores"] == ["honor"]
+    assert seen["repo"].endswith("repos/demo-app")  # repo 来自注册表条目
 
 
 def test_release_create_missing_params_400(server):
-    status, out = _post(server, "/api/family/release/create", {"app": "demoapp"})
+    status, out = _post(server, "/api/family/release/create", {"app": "demo-app"})
     assert status == 400 and "stores" in out["error"]
 
 
@@ -91,7 +91,7 @@ def test_release_submit_derives_app_from_task(server, monkeypatch):
     """submit 端点必须经 app_key_for_task 推导（--app 陷阱修复的 web 侧保证）。"""
     import family.release as R
     seen = {}
-    monkeypatch.setattr(R, "app_key_for_task", lambda reg, tid: seen.setdefault("task", tid) and "demoapp")
+    monkeypatch.setattr(R, "app_key_for_task", lambda reg, tid: seen.setdefault("task", tid) and "demo-app")
     monkeypatch.setattr("family.model.load_registry", lambda *a, **k: object())
     monkeypatch.setattr("app_store.web.load_credentials", lambda *a, **k: {})
     monkeypatch.setattr(R, "submit_task",

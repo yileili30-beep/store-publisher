@@ -25,12 +25,12 @@ def test_upsert_new_app(overlay):
 
 def test_upsert_merges_over_seed_without_touching_it(overlay):
     """覆盖层给种子应用补店：seed 的 qq 保留，新增 honor；_SEED_APPS 本体不变。"""
-    seed_stores_before = dict(apps._SEED_APPS["demoapp"]["stores"])
-    apps.upsert_app("demoapp", {"stores": {"honor": {"app_id": "999"}}})
-    merged = apps.get_app("demoapp")
-    assert merged["stores"]["qq"]["app_id"] == "1234567891"   # 种子保留
+    seed_stores_before = dict(apps._SEED_APPS["demo-app"]["stores"])
+    apps.upsert_app("demo-app", {"stores": {"honor": {"app_id": "999"}}})
+    merged = apps.get_app("demo-app")
+    assert merged["stores"]["qq"]["app_id"] == "1111000000"   # 种子保留
     assert merged["stores"]["honor"]["app_id"] == "999"       # 覆盖层补充
-    assert apps._SEED_APPS["demoapp"]["stores"] == seed_stores_before  # 种子未动
+    assert apps._SEED_APPS["demo-app"]["stores"] == seed_stores_before  # 种子未动
 
 
 def test_upsert_requires_package(overlay):
@@ -41,4 +41,4 @@ def test_upsert_requires_package(overlay):
 def test_corrupt_overlay_falls_back_to_seed(overlay):
     overlay.write_text("{不是json", encoding="utf-8")
     apps.reload_apps()
-    assert "demoapp" in apps.FAMILY_APPS  # 种子仍在，不崩
+    assert "demo-app" in apps.FAMILY_APPS  # 种子仍在，不崩

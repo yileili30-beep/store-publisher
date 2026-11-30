@@ -31,13 +31,13 @@ def test_build_registry_shapes(catalog_file):
     ios = [p for p in reg.platform_apps if p.platform == "ios"]
     assert android and ios                                   # 双平台应用
     assert any(s.store_id == "apple" for s in reg.store_apps)  # Apple StoreApp
-    # 已收集各店 ID 的应用（示例应用）：五店+Apple external_app_id 齐全；
-    # 未收集 ID 的新应用（示例应用）允许为空（status=pending，适配器按包名解析）
-    xbb = [s for s in reg.store_apps if s.store_app_id.startswith("demoapp-")]
-    assert xbb and all(s.external_app_id for s in xbb)
-    wcz = [s for s in reg.store_apps if s.store_app_id.startswith("demoapp-")]
-    assert wcz and all(s.status == "pending" for s in wcz
-                       if not s.external_app_id and s.store_id != "vivo")  # vivo 按包名查询恒 active
+    # 种子（demo-app）：已登记 qq/apple 公开 ID → external 齐全；
+    # 未登记的店允许为空（status=pending，适配器按包名解析）
+    demo = [s for s in reg.store_apps if s.store_app_id.startswith("demo-app-")]
+    assert demo and all(s.external_app_id for s in demo
+                        if s.store_id in ("qq", "apple"))
+    assert all(s.status == "pending" for s in demo
+               if not s.external_app_id and s.store_id != "vivo")  # vivo 按包名查询恒 active
 
 
 def test_dry_run_does_not_write(catalog_file, tmp_path):
@@ -79,10 +79,10 @@ def test_remigrate_preserves_runtime_entities(catalog_file, tmp_path):
     out = tmp_path / "registry.json"
     migrate(dry_run=False, catalog_path=catalog_file, out_path=out)
     data = json.loads(out.read_text(encoding="utf-8"))
-    data["release_tasks"] = [{"task_id": "rt-1", "product_id": "demoapp",
+    data["release_tasks"] = [{"task_id": "rt-1", "product_id": "demo-app",
                               "task_name": "历史任务", "status": "succeeded"}]
     data["release_items"] = [{"release_item_id": "ri-1", "task_id": "rt-1",
-                              "store_app_id": "demoapp-honor", "artifact_id": ""}]
+                              "store_app_id": "demo-app-honor", "artifact_id": ""}]
     out.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     result = migrate(dry_run=False, catalog_path=catalog_file, out_path=out)
     assert result["preserved_runtime"]["release_tasks"] == 1

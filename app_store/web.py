@@ -1557,8 +1557,8 @@ class Handler(BaseHTTPRequestHandler):
                 return _html_response(self, INDEX_HTML)
             if path == "/api/doctor":
                 # FB-002/FB-008：collector 页面在线真实诊断（只读 query_status，零发布风险）。
-                # app 参数容错：接受 family 注册表 key（如 demoapp）或包名
-                # （如 com.example.invoice）；缺省取注册表第一个应用。
+                # app 参数容错：接受 family 注册表 key（如 demo-app）或包名
+                # （如 com.example.demo）；缺省取注册表第一个应用。
                 # 注意：parse_qs 用模块顶层导入——函数内局部导入会把名字变成 do_GET
                 # 全函数局部变量，导致 /api/tasks 等前置分支 UnboundLocalError（11-27 实锤）
                 from family.apps import FAMILY_APPS

@@ -26,7 +26,7 @@ def test_build_credentials_all_stores_present():
 
 def test_xiaomi_alias_mapping():
     """XIAOMI_USERNAME→email / PRIVATE_KEY→password / PUBLIC_CER→public_key 三处异名映射。"""
-    x = build_credentials(fake_env())["xiaomi"]["apps"]["com.example.invoice"]
+    x = build_credentials(fake_env())["xiaomi"]["apps"]["com.example.demo"]
     assert x["email"] == "demo@example.com"
     assert x["password"] == "d" * 48
     assert x["public_key"].endswith("xiaomi-dev.api.public.cer")
@@ -36,7 +36,7 @@ def test_qq_top_level_structure():
     """应用宝特例：user_id/access_secret 在顶层，apps 映射为字符串 app_id。"""
     qq = build_credentials(fake_env())["qq"]
     assert qq["user_id"] == "1234567890123456789"
-    assert qq["apps"]["com.example.invoice"] == "1234567890"
+    assert qq["apps"]["com.example.demo"] == "1111000000"
 
 
 def test_missing_key_raises_with_key_name():
@@ -82,16 +82,16 @@ def test_no_secret_in_registered_apps_py():
 def test_app_level_env_ids_fill_gaps_only():
     """collector「应用信息」面板采集的 ID：补注册表空缺，不覆盖已核实值。"""
     env = fake_env()
-    # 示例应用华为 app_id 注册表为空 → env 补缺生效（华为条目 app_id 字段）
-    env.update({"APP_PACKAGE": "com.example.growth", "HUAWEI_APP_ID": "2099999999"})
+    # demo-app 华为 app_id 注册表为空 → env 补缺生效（华为条目 app_id 字段）
+    env.update({"APP_PACKAGE": "com.example.demo", "HUAWEI_APP_ID": "2099999999"})
     creds = build_credentials(env)
-    assert creds["huawei"]["apps"]["com.example.growth"]["app_id"] == "2099999999"
+    assert creds["huawei"]["apps"]["com.example.demo"]["app_id"] == "2099999999"
 
-    # 示例应用应用宝已核实 1234567890 → env 错值不覆盖
+    # demo-app 应用宝种子已核实 1111000000 → env 错值不覆盖
     env2 = fake_env()
-    env2.update({"APP_PACKAGE": "com.example.invoice", "QQ_APP_ID": "000000000"})
+    env2.update({"APP_PACKAGE": "com.example.demo", "QQ_APP_ID": "000000000"})
     creds2 = build_credentials(env2)
-    assert creds2["qq"]["apps"]["com.example.invoice"] == "1234567890"
+    assert creds2["qq"]["apps"]["com.example.demo"] == "1111000000"  # 种子核实值
 
 
 def test_app_level_env_without_package_noop():
@@ -99,4 +99,4 @@ def test_app_level_env_without_package_noop():
     env = fake_env()
     env["HUAWEI_APP_ID"] = "2099999999"
     creds = build_credentials(env)
-    assert creds["huawei"]["apps"]["com.example.growth"]["app_id"] == ""
+    assert creds["huawei"]["apps"]["com.example.demo"]["app_id"] == ""

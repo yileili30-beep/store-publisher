@@ -81,3 +81,22 @@ config/registry.json
 config/artifacts.json
 config/family-apps.json
 config/doctor-history.jsonl
+
+# 注册表备份（真实业务数据，本地保留不入库）
+config/*.bak*
+config/*.bak/
+
+# 内部过程文档（拍板方案/审计/调研笔记——本地保留，不入公开仓）
+docs/PRODUCT_CHAIN_WIRING_PLAN.md
+docs/STORE_PUBLISHER_RESCUE_PLAN.md
+docs/BOARD_FEEDBACK.md
+docs/STATION_NOTES.md
+docs/ROUND2_AUDIT.md
+docs/PHASE3B_AUDIT.md
+docs/MODEL_ROADMAP_AUDIT.md
+docs/PRODUCT_WORKFLOW_AUDIT.md
+docs/BENCHMARK_GAP.md
+docs/OPEN_SOURCE_LANDSCAPE.md
+docs/ARCHITECTURE_V1.0.md
+docs/CREDENTIAL_COLLECTOR_TEST.md
+docs/CREDENTIAL_COLLECTOR_UI_PLAN.md
