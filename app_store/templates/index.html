@@ -165,9 +165,6 @@ a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--acc);outline-of
       <div><h3 class="section-title" style="margin-bottom:var(--space-2)">日志</h3><div id="lg" class="result" role="log"><div>就绪</div></div></div>
     </div>
     </div><!-- /viewHome -->
-    <div id="viewNewpub" class=hide></div>
-    <div id="viewTasks" class=hide></div>
-    <div id="viewBoard" class=hide></div>
   </main>
 </div>
 <div id="toast" class="overlay" role="status" aria-live="polite" style="display:none"></div>
@@ -768,231 +765,19 @@ function validateAll(){
   })
 }
 document.addEventListener("keydown",function(e){if(e.key!=="Enter"&&e.key!==" ")return;var t=e.target;if(!t||!t.classList)return;if(t.classList.contains("app-item")){e.preventDefault();sa(t.dataset.id)}else if(t.classList.contains("file-item")){e.preventDefault();pick(t)}else if(t.classList.contains("platform-chip")){e.preventDefault();selTPlat(t.dataset.plat)}});
-/* ================= 发布模块（正式导航模块，2026-11-27 拍板：单视觉体系，子页面=新建发布应用/发布任务/发布看板） ================= */
-var FAM={app:"",apps:[],task:"",view:"home",stores:["huawei","honor","xiaomi","oppo","vivo","qq"]};
+/* ================= 导航（发布能力已并入 /collector 单页，2026-12-01 拍板：首页发布入口统一跳转） ================= */
+var FAM_VIEW="home";
 function renderSideNav(){
-var items=[["home","总览"],["config","应用配置"],["collector","凭证引导"],["newpub","新建发布应用"],["tasks","发布任务"],["board","发布看板"]];
+var items=[["home","总览"],["config","应用配置"],["collector","凭证引导"],["release","发布"],["records","发布记录"]];
 $("sideNav").innerHTML='<div class=cat-title>导航</div>'+items.map(function(it){
-return '<div class="app-item'+(FAM.view===it[0]?" active":"")+'" role="button" tabindex="0" onclick="navTo(\''+it[0]+'\')"><span>'+it[1]+'</span></div>'}).join("")
+return '<div class="app-item'+(FAM_VIEW===it[0]?" active":"")+'" role="button" tabindex="0" onclick="navTo(\''+it[0]+'\')"><span>'+it[1]+'</span></div>'}).join("")
 +'<div class=cat-title>应用目录</div>'}
 function navTo(v){
-if(v==="collector"){window.location.href="/collector";return}
-FAM.view=(v==="config")?"home":v;  // 应用配置=主视图（应用详情卡即配置）
-["viewHome","viewNewpub","viewTasks","viewBoard"].forEach(function(id){var e=$(id);if(e)e.classList.add("hide")});
-var map={home:"viewHome",newpub:"viewNewpub",tasks:"viewTasks",board:"viewBoard"};
-$(map[FAM.view]).classList.remove("hide");
-renderSideNav();
-if(FAM.view==="newpub")famRenderNewpub();
-else if(FAM.view==="tasks")famRenderTasks();
-else if(FAM.view==="board")famRenderBoard()}
-function famEnsureApps(cb){
-if(FAM.apps.length){cb();return}
-api("/api/family/apps").then(function(r){FAM.apps=(r&&r.apps)||[];
-if(!FAM.app&&FAM.apps.length)FAM.app=FAM.apps[0].key;cb()})}
-function famAppObj(){return FAM.apps.filter(function(a){return a.key===FAM.app})[0]||{}}
-function famAppSelHtml(onchg){return '<select onchange="'+onchg+'">'+FAM.apps.map(function(a){
-return '<option value="'+esc(a.key)+'"'+(a.key===FAM.app?" selected":"")+'>'+esc(a.name)+'（'+esc(a.package)+'）</option>'}).join("")+'</select>'}
-var FAM_STORE_LABEL={huawei:"华为",honor:"荣耀",xiaomi:"小米",oppo:"OPPO",vivo:"vivo",qq:"应用宝"};
-
-/* ---- 新建发布应用（主流程拍板：上传→识别应用→识别渠道→推荐市场→用户确认→校验入库） ---- */
-function famRenderNewpub(){
-famEnsureApps(function(){
-var h='<h2 style="font-size:var(--font-app-name);margin-bottom:var(--space-3)">新建发布应用</h2>'
-+'<div class=card><h3>① 上传 APK（系统自动认包）</h3>'
-+'<div class="input-row"><input type="file" id="famFile" accept=".apk" style="flex:1" onchange="famInspect()"></div>'
-+'<div id="famInsOut"><span class="k">选择文件后自动识别：应用、版本、渠道、推荐市场</span></div></div>'
-+'<div id="famConfirm"></div>'
-+'<div class=card style="margin-top:var(--space-3)"><h3>产物管理（<span id="famArtApp">'+esc(famAppObj().name||FAM.app||"未选应用")+'</span>）</h3><div id="famArtList"><span class="k">加载中（逐个 sha256 对账）…</span></div></div>';
-$("viewNewpub").innerHTML=h;
-if(FAM.app)famRenderArtList()})}
-function famInspect(){
-var f=($("famFile").files||[])[0];
-if(!f)return;
-$("famInsOut").innerHTML='<span class="k">解析中（'+esc(f.name)+'，大包需十几秒）…</span>';
-$("famConfirm").innerHTML="";
-var fd=new FormData();fd.append("file",f);
-fetch("/api/family/artifacts/inspect",{method:"POST",body:fd}).then(function(r){return r.json()}).then(function(r){
-if(!r||!r.ok){$("famInsOut").innerHTML='<div class="badge err">'+esc((r&&r.error)||"识别失败")+'</div>';return}
-FAM.inspected=r;
-var ma=r.matched_app;
-if(ma){FAM.app=ma.key;var t=$("famArtApp");if(t)t.textContent=ma.name||ma.key;famRenderArtList()}
-$("famInsOut").innerHTML='<div class="row"><span class="k">包名</span><span class="v">'+esc(r.package)+'</span></div>'
-+'<div class="row"><span class="k">版本</span><span class="v">'+esc(r.version_name)+'+'+esc(String(r.version_code))+'（'+esc(r.abi)+'）</span></div>'
-+'<div class="row"><span class="k">渠道标识</span><span class="v">'+(r.channel?esc(r.channel):'<span style="color:var(--err)">未识别</span>')+'</span></div>'
-+'<div class="row"><span class="k">识别应用</span><span class="v">'+(ma?'<span class="badge ok">'+esc(ma.name)+'（'+esc(ma.key)+'）</span>':'<span class="badge err">注册表无此包名</span>')+'</span></div>';
-famRenderConfirm()})}
-function famRenderConfirm(){
-var r=FAM.inspected||{};var ma=r.matched_app;
-var owned=ma?(ma.stores||[]):[];
-var h='<div class=card style="margin-top:var(--space-3)"><h3>② 确认应用与市场（可手动更改）</h3>'
-+'<div class="input-row"><span class="k" style="min-width:56px">应用</span>'+famAppSelHtml("FAM.app=this.value")+'</div>';
-if(!ma)h+='<div class="k" style="margin-bottom:var(--space-2)">该包名未登记——可在下方直接登记新应用（包名已自动带入）</div>'
-+'<div style="margin-bottom:var(--space-2)"><button class="sm secondary" onclick="famToggleReg()">登记新应用</button></div>'
-+'<div id="famRegForm" class=hide style="margin-bottom:var(--space-2)">'
-+'<div class="input-row"><input id="regKey" placeholder="应用标识（英文，如 demoapp）"></div>'
-+'<div class="input-row"><input id="regName" placeholder="应用名称（如 示例应用）" value="'+esc(r.label||"")+'"></div>'
-+'<div class="input-row"><input id="regPkg" placeholder="包名" value="'+esc(r.package||"")+'"></div>'
-+'<div class="input-row"><input id="regRepo" placeholder="仓库路径（可选，产物/台账落这里）"></div>'
-+'<button class="sm" onclick="famRegister()">验证并登记到注册表</button></div>';
-h+='<div class="input-row"><span class="k" style="min-width:56px">市场</span><select id="famStoreSel">'
-+FAM.stores.map(function(st){var rec=st===r.recommended_store;
-return '<option value="'+st+'"'+(rec?" selected":"")+'>'+FAM_STORE_LABEL[st]+'（'+st+'）'+(rec?" — 按渠道推荐":"")+'</option>'}).join("")
-+'</select></div>'
-+(r.channel&&r.recommended_store?'':'<div class="badge err" style="margin-bottom:var(--space-2)">未识别到渠道，请手动选择市场（入库时将再次校验）</div>')
-+'<div style="margin-top:var(--space-2)"><button class="sm" onclick="famUpload()">确认入库（校验后保存）</button></div>'
-+'<div id="famUpOut" style="margin-top:var(--space-2)"></div></div>';
-$("famConfirm").innerHTML=h}
-function famToggleReg(){var e=$("famRegForm");e.classList.toggle("hide")}
-function famRegister(){
-var body={key:$("regKey").value.trim(),name:$("regName").value.trim(),package:$("regPkg").value.trim(),repo:$("regRepo").value.trim()};
-if(!body.key||!body.package){toast("应用标识与包名必填","err");return}
-api("/api/family/apps/register",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){
-if(!r||!r.ok){toast((r&&r.error)||"登记失败","err");return}
-toast("已登记到注册表","ok");FAM.apps=[];FAM.app=body.key;famRenderNewpub()})}
-function famUpload(){
-var f=($("famFile").files||[])[0];
-if(!f){toast("请选择 APK 文件","err");return}
-var fd=new FormData();
-fd.append("app",FAM.app);fd.append("store",$("famStoreSel").value);fd.append("file",f);
-$("famUpOut").innerHTML='<span class="k">上传并解析校验中（大包需数十秒）…</span>';
-fetch("/api/family/artifacts/upload",{method:"POST",body:fd}).then(function(r){return r.json()}).then(function(r){
-if(!r||!r.ok){$("famUpOut").innerHTML='<div class="badge err">'+esc((r&&r.error)||"上传失败")+'</div>';return}
-$("famUpOut").innerHTML='<div style="margin-bottom:var(--space-2)">'+r.checks.map(function(c){
-return '<span class="badge ok" style="margin-right:6px">'+esc(c.name)+' ✓</span>'}).join("")+'</div>'
-+'<div class="badge ok">已入库：'+esc(r.artifact_id)+'（'+esc(r.version)+'+'+esc(r.build_number)+'，'+esc(r.abi)+'）</div>'
-+'<div class="k" style="margin-top:6px">'+esc(r.file_path)+'</div>';
-famRenderArtList()}).catch(function(e){$("famUpOut").innerHTML='<div class="badge err">上传异常: '+esc(String(e))+'</div>'})}
-function famRenderArtList(){
-api("/api/family/artifacts?app="+encodeURIComponent(FAM.app)).then(function(r){
-var el=$("famArtList");if(!el)return;
-if(!r||r.error){el.innerHTML='<div class="badge err">'+esc((r&&r.error)||"加载失败")+'</div>';return}
-var arts=r.artifacts||[];
-if(!arts.length){el.innerHTML='<span class="k">无产物——上传或扫描 dist 目录登记</span>';return}
-el.innerHTML=arts.map(function(a){
-if(a.error)return '<div class="row"><span class="k">'+esc(a.artifact_id)+'</span><span class="v badge err">'+esc(a.error)+'</span></div>';
-var mb=a.size?(a.size/1048576).toFixed(1)+"M":"-";
-return '<div class="row"><span class="k">'+esc(a.channel||"-")+'　'+esc(a.version)+'+'+esc(a.build_number)+'　'+esc(a.abi||"-")+'　'+mb+'</span>'
-+'<span class="v"><span class="badge '+(a.reconcile_ok?"ok":"err")+'">'+esc(a.reconcile_reason||"-")+'</span><br><span class="k">sha256 '+esc((a.sha256||"").slice(0,16))+'…</span></span></div>'}).join("")})}
-
-/* ---- 发布任务：建任务（前置检查）→ dry-run → 确认提审；任务列表可接管 ---- */
-function famRenderTasks(){
-famEnsureApps(function(){
-var a=famAppObj();var owned=a.stores||[];
-var h='<h2 style="font-size:var(--font-app-name);margin-bottom:var(--space-3)">发布任务</h2>'
-+'<div class=card><h3>新建任务（'+esc(a.name||"")+'）</h3>'
-+'<div class="input-row">'+famAppSelHtml("FAM.app=this.value;FAM.task='';famRenderTasks()")+'</div>'
-+'<div style="display:flex;gap:var(--space-3);flex-wrap:wrap;padding:var(--space-2) 0">'
-+FAM.stores.map(function(st){var ok=owned.indexOf(st)>=0;
-return '<label style="display:flex;align-items:center;gap:4px;font-size:var(--font-body)'+(ok?"":";opacity:.4")+'"><input type="checkbox" class="famStore" value="'+st+'"'+(ok?"":" disabled")+'> '+FAM_STORE_LABEL[st]+(ok?"":' <span class="k">(未配置)</span>')+'</label>'}).join("")
-+'</div><div class="input-row"><textarea id="famNotes" rows="2" style="flex:1;background:var(--input-bg);color:var(--txt);border:1px solid var(--hairline);border-radius:var(--radius-md);padding:7px 10px;font-size:var(--font-body)" placeholder="更新说明（提审时传给商店）"></textarea></div>'
-+'<div style="display:flex;gap:var(--space-2);flex-wrap:wrap"><button class="sm" onclick="famCreate()">创建任务并前置检查</button>'
-+(FAM.task?'<button class="sm secondary" onclick="famDryRun()">dry-run 验证</button><button class="sm" style="background:var(--warn)" onclick="famSubmit()">确认提审</button><span class="badge">当前任务 '+esc(FAM.task)+'</span>':"")
-+'</div><div id="famPubOut" style="margin-top:var(--space-2)"></div></div>'
-+'<div class=card style="margin-top:var(--space-3)"><h3>任务列表</h3><div id="famTaskList"><span class="k">加载中…</span></div></div>';
-$("viewTasks").innerHTML=h;
-famTaskList()})}
-function famTaskList(){
-api("/api/family/release/status").then(function(r){
-var el=$("famTaskList");if(!el)return;
-var ts=((r&&r.tasks)||[]).filter(function(t){return t.task_id.indexOf("rt-"+FAM.app+"-")===0});
-if(!ts.length){el.innerHTML='<span class="k">无任务</span>';return}
-el.innerHTML=ts.map(function(t){
-var items=(t.items||[]).map(function(i){return esc(i.store.split("-").pop())+":"+esc(i.status)}).join("　");
-return '<div class="row"><span class="k">'+esc(t.task_id)+'<br>'+esc(t.name||"")+'</span>'
-+'<span class="v"><span class="badge">'+esc(t.status)+'</span> '+items+' <button class="mini-btn" onclick="famPickTask(\''+esc(t.task_id)+'\')">接管</button></span></div>'}).join("")})}
-function famPickTask(id){FAM.task=id;famRenderTasks();
-$("famPubOut").innerHTML='<div class="badge ok">已接管任务 '+esc(id)+'，可 dry-run 验证或确认提审</div>'}
-function famSelStores(){return Array.prototype.map.call(document.querySelectorAll(".famStore:checked"),function(c){return c.value})}
-function famCreate(){
-var stores=famSelStores();
-if(!stores.length){toast("至少勾选一个市场","err");return}
-$("famPubOut").innerHTML='<span class="k">创建中（产物对账 sha256 校验）…</span>';
-api("/api/family/release/create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({app:FAM.app,stores:stores})}).then(function(r){
-if(!r||!r.ok){$("famPubOut").innerHTML='<div class="badge err">'+esc((r&&r.error)||"创建失败")+'</div>';return}
-FAM.task=r.task_id;
-famRenderTasks();
-$("famPubOut").innerHTML='<div class="badge ok">任务已创建：'+esc(r.task_id)+'</div>'
-+r.items.map(function(it){return '<div class="row"><span class="k">'+esc(it.store)+' '+esc(it.version)+'</span><span class="v">'+esc(it.reconcile)+'</span></div>'}).join("")
-+'<div class="k" style="margin-top:var(--space-2)">下一步：dry-run 验证 → 确认提审</div>'})}
-function famDryRun(){
-if(!FAM.task){toast("先创建或接管任务","err");return}
-$("famPubOut").innerHTML='<span class="k">dry-run 验证中（守卫+适配器全链路，零落盘）…</span>';
-api("/api/family/release/submit",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({task_id:FAM.task,dry_run:true})}).then(function(r){famShowSubmit(r,true)})}
-function famSubmit(){
-if(!FAM.task){toast("先创建或接管任务","err");return}
-var notes=($("famNotes")||{}).value||"";
-if(!notes.trim()){toast("请填写更新说明","err");return}
-if(!confirm("确认真实提审？\n任务："+FAM.task+"\n更新说明："+notes))return;
-$("famPubOut").innerHTML='<span class="k">真实提审中…</span>';
-api("/api/family/release/submit",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({task_id:FAM.task,notes:notes})}).then(function(r){famShowSubmit(r,false)})}
-function famShowSubmit(r,dry){
-if(!r){$("famPubOut").innerHTML='<div class="badge err">请求失败</div>';return}
-if(r.error&&!r.results){$("famPubOut").innerHTML='<div class="badge err">'+esc(r.error)+'</div>';return}
-var h=(r.ok?'<div class="badge ok">'+(dry?"DRY-RUN 全链路通过":"提审完成")+'</div>':'<div class="badge err">'+(dry?"DRY-RUN 未通过":"部分/全部失败")+'</div>');
-(r.results||[]).forEach(function(x){
-h+='<div class="row"><span class="k">'+esc(x.store)+'</span><span class="v">'+(x.ok?"✅":"❌")+' '+esc(x.message||"")
-+(x.remote_reference?' <span class="k">单号 '+esc(x.remote_reference)+'</span>':"")
-+'<br><span class="k">守卫：'+esc(x.guard||"-")+(x.ledger_writeback?'｜台账回写：'+esc(x.ledger_writeback):"")+'</span></span></div>'});
-if((r.skipped_submitted||[]).length)h+='<div class="k">⏭ 已提交跳过（防重复）：'+esc(r.skipped_submitted.join(", "))+'</div>';
-if(!dry&&r.task_status)h+='<div class="k">任务状态：'+esc(r.task_status)+'（到「发布看板」跟踪三证链）</div>';
-$("famPubOut").innerHTML=h}
-
-/* ---- 发布看板：任务×审核三证链 + 凭证诊断 ---- */
-function famRenderBoard(){
-famEnsureApps(function(){
-var h='<h2 style="font-size:var(--font-app-name);margin-bottom:var(--space-3)">发布看板</h2>'
-+'<div class=card><h3>应用 × 市场总览</h3><div id="famMatrix"><span class="k">加载中…</span></div></div>'
-+'<div class=card style="margin-top:var(--space-3)"><h3>任务与审核（'+esc(famAppObj().name||FAM.app)+'）</h3>'
-+'<div class="input-row">'+famAppSelHtml("FAM.app=this.value;famRenderBoard()")+'</div>'
-+'<div id="famBoardTasks"><span class="k">加载中…</span></div><div id="famTaskDetail"></div></div>'
-+'<div class=card style="margin-top:var(--space-3)"><h3>凭证诊断</h3>'
-+'<div style="display:flex;gap:var(--space-2);margin-bottom:var(--space-2)"><button class="sm" onclick="famDocRun()">立即诊断（六店只读）</button><button class="sm secondary" onclick="famDocHistory()">历史记录</button></div>'
-+'<div id="famDocOut"><span class="k">诊断结果带时间戳落盘，可追溯</span></div></div>';
-$("viewBoard").innerHTML=h;
-famBoardTasks();famMatrix()})}
-function famMatrix(){
-api("/api/family/release/status").then(function(r){
-var el=$("famMatrix");if(!el)return;
-var ts=(r&&r.tasks)||[];
-if(!ts.length){el.innerHTML='<span class="k">暂无发布任务——到「发布任务」创建</span>';return}
-el.innerHTML=ts.map(function(t){
-var items=(t.items||[]).map(function(i){return esc(i.store.split("-").pop())+":"+esc(i.status)}).join("　");
-return '<div class="row"><span class="k">'+esc(t.name||t.task_id)+'</span><span class="v"><span class="badge">'+esc(t.status)+'</span> '+items+'</span></div>'}).join("")})}
-function famBoardTasks(){
-api("/api/family/release/status").then(function(r){
-var el=$("famBoardTasks");if(!el)return;
-var ts=((r&&r.tasks)||[]).filter(function(t){return t.task_id.indexOf("rt-"+FAM.app+"-")===0});
-if(!ts.length){el.innerHTML='<span class="k">无任务</span>';return}
-el.innerHTML=ts.map(function(t){
-var items=(t.items||[]).map(function(i){return esc(i.store.split("-").pop())+":"+esc(i.status)}).join("　");
-return '<div class="row"><span class="k">'+esc(t.task_id)+'<br>'+esc(t.name||"")+'</span>'
-+'<span class="v"><span class="badge">'+esc(t.status)+'</span> '+items+' <button class="mini-btn" onclick="famTaskDetail(\''+esc(t.task_id)+'\')">三证链</button></span></div>'}).join("")})}
-function famTaskDetail(id){
-$("famTaskDetail").innerHTML='<div class="card" style="margin-top:var(--space-3)"><h3>三证链回查（实时查询商店）</h3><span class="k">查询中…</span></div>';
-api("/api/family/release/status?task="+encodeURIComponent(id)).then(function(r){
-if(!r||r.error){$("famTaskDetail").innerHTML='<div class="badge err" style="margin-top:var(--space-3)">'+esc((r&&r.error)||"查询失败")+'</div>';return}
-var h='<div class="card" style="margin-top:var(--space-3)"><h3>'+esc(id)+'　父状态：'+esc(r.task_status)+'</h3>';
-(r.stores||[]).forEach(function(s){
-var ev=s.evidence||{};
-h+='<div class="row"><span class="k">'+esc(s.store)+'</span><span class="v"><span class="badge '+(s.normalized==="published"?"ok":(s.normalized==="rejected"?"err":""))+'">'+esc(s.item_status)+'｜'+esc(s.normalized)+'</span>'
-+(s.reason?'<br><span class="k">原因：'+esc(s.reason)+'</span>':"")
-+'<br><span class="k">①'+esc(ev["1_submit_ref"]||"-")+'</span><br><span class="k">②'+esc(ev["2_review_state"]||"-")+'</span><br><span class="k">③'+esc(ev["3_code_live"]||"-")+'</span></span></div>'});
-$("famTaskDetail").innerHTML=h+'</div>'})}
-function famDocRun(){
-$("famDocOut").innerHTML='<span class="k">六店并发诊断中（约 10-30 秒）…</span>';
-api("/api/family/doctor?app="+encodeURIComponent(FAM.app)).then(function(r){
-if(!r||r.error){$("famDocOut").innerHTML='<div class="badge err">'+esc((r&&r.error)||"诊断失败")+'</div>';return}
-var h='<div class="badge '+(r.all_passed?"ok":"err")+'">'+r.verified+'/'+r.total+' 店验证通过</div>';
-Object.keys(r.results||{}).forEach(function(s){var x=r.results[s];
-h+='<div class="row"><span class="k">'+esc(s)+'</span><span class="v"><span class="badge '+(x.status==="verified"?"ok":"err")+'">'+esc(x.status)+'</span> <span class="k">'+esc(x.detail||"")+'</span></span></div>'});
-$("famDocOut").innerHTML=h})}
-function famDocHistory(){
-$("famDocOut").innerHTML='<span class="k">加载历史…</span>';
-api("/api/family/doctor?history=1").then(function(r){
-var rows=((r&&r.history)||[]).filter(function(x){return x.app===FAM.app});
-if(!rows.length){$("famDocOut").innerHTML='<span class="k">无诊断记录</span>';return}
-$("famDocOut").innerHTML=rows.map(function(x){
-return '<div class="row"><span class="k">'+esc(x.time)+'（'+esc(x.source)+'）</span><span class="v"><span class="badge '+(x.all_passed?"ok":"err")+'">'+x.verified+'/'+x.total+'</span></span></div>'}).join("")})}
+if(v==="collector"||v==="release"){window.location.href="/collector";return}
+if(v==="records"){window.location.href="/collector#records";return}
+FAM_VIEW=(v==="config")?"home":v;
+$("viewHome").classList.remove("hide");
+renderSideNav()}
 renderSideNav();
 ld();
 </script>
